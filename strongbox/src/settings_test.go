@@ -254,6 +254,19 @@ func Test_parse_settings__selected_addon_dir(t *testing.T) {
 	assert.Equal(t, "/tmp/b", parsed.Settings.Preferences.SelectedAddonsDir)
 }
 
+// paths are kept normalised by `filepath.Clean`, the form `AddAddonsDir` compares
+// against, so a path written with a trailing slash is not added a second time.
+func Test_parse_settings__addon_dir_path_normalised(t *testing.T) {
+	given := `{"selected-addon-dir": "/tmp/a/", "addon-dir-list": [{"addon-dir": "/tmp/a/", "game-track": "retail"}]}`
+	actual := must_parse_settings(t, given)
+	expected := "/tmp/a"
+	assert.Equal(t, expected, actual.Settings.AddonsDirList[0].Path)
+	assert.Equal(t, expected, actual.Settings.Preferences.SelectedAddonsDir)
+
+	_, added := settings_add_addons_dir(actual.Settings, "/tmp/a")
+	assert.False(t, added)
+}
+
 // clj: `config_test.clj/convert-compound-game-track`
 func Test_convert_compound_game_track(t *testing.T) {
 	assert.Equal(t, GAMETRACK_RETAIL, convert_compound_game_track(GAMETRACK_RETAIL_CLASSIC))

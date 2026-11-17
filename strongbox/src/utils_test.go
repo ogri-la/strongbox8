@@ -180,6 +180,19 @@ func TestGuessGameTrack__cata_and_standard(t *testing.T) {
 
 		// unknown
 		{"Addon-1.2.3-ptr.zip", ""},
+
+		// wrath, wotlk, tbc and bc as whole words only
+		{"WrathionHelper-1.0.zip", ""},
+		{"Addon-1.2.3-wrathful.zip", ""},
+		{"Addon-1.2.3-wotlkc.zip", GAMETRACK_CLASSIC_WOTLK},
+		{"Addon-1.2.3-wotlkcx.zip", ""},
+		{"abc", ""},
+		{"Addon-1.2.3-bcrypt.zip", ""},
+		{"Addon-1.2.3-tbcx.zip", ""},
+		{"classictbc", GAMETRACK_CLASSIC}, // not classic-tbc, see `GAME_TRACK_PATTERN_LIST`
+		{"classicbcc", GAMETRACK_CLASSIC},
+		{"Addon-1.2.3-WOTLK.zip", GAMETRACK_CLASSIC_WOTLK},
+		{"Addon-1.2.3-tbcc.zip", GAMETRACK_CLASSIC_TBC},
 	}
 	for _, c := range cases {
 		assert.Equal(t, c.expected, GuessGameTrack(c.given), c.given)

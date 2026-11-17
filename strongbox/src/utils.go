@@ -35,12 +35,12 @@ var GAME_TRACK_PATTERN_LIST = []game_track_pattern{
 	// 'cata' as a delimited word, so 'Catalyst' and 'catalogue' do not match.
 	{regexp.MustCompile(`(?i)(^|[^[:alnum:]])cata([^[:alnum:]]|$)`), GAMETRACK_CLASSIC_CATA},
 
-	// 'classic-wotlk', 'classic_wotlk', 'classic-wrath', 'classic_wrath', 'wotlk', 'wrath'
-	{regexp.MustCompile(`(?i)(classic[\W_])?(wrath|wotlk){1}\W?`), GAMETRACK_CLASSIC_WOTLK},
+	// 'wrath', 'wotlk' and 'wotlkc' as delimited words, so 'Wrathion' and 'wrathful' do not match.
+	{regexp.MustCompile(`(?i)(^|[^[:alnum:]])(wrath|wotlkc?)([^[:alnum:]]|$)`), GAMETRACK_CLASSIC_WOTLK},
 
-	// 'classic-tbc', 'classic-bc', 'classic-bcc', 'classic_tbc', 'classic_bc', 'classic_bcc', 'tbc', 'tbcc', 'bc', 'bcc'
-	// but not 'classictbc' or 'classicbc' or 'classicbcc'
-	{regexp.MustCompile(`(?i)classic[\W_]t?bcc?|[\W_]t?bcc?\W?|t?bcc?$`), GAMETRACK_CLASSIC_TBC},
+	// 'tbc', 'tbcc', 'bc' and 'bcc' as delimited words, so 'abc', 'bcrypt' and 'classictbc'
+	// do not match.
+	{regexp.MustCompile(`(?i)(^|[^[:alnum:]])t?bcc?([^[:alnum:]]|$)`), GAMETRACK_CLASSIC_TBC},
 
 	{regexp.MustCompile(`(?i)classic|vanilla`), GAMETRACK_CLASSIC},
 

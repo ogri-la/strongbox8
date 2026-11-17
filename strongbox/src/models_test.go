@@ -1,7 +1,10 @@
 package strongbox
 
 import (
+	"encoding/json"
+	"strconv"
 	"testing"
+	"testing/quick"
 
 	mapset "github.com/deckarep/golang-set/v2"
 	"github.com/stretchr/testify/assert"
@@ -94,4 +97,29 @@ func TestGameTrackAliasMap(t *testing.T) {
 	for alias, game_track_id := range GAMETRACK_ALIAS_MAP {
 		assert.True(t, SUPPORTED_GAME_TRACKS.Contains(game_track_id), alias)
 	}
+}
+
+// a JSON `null` is no value: it leaves the field empty rather than becoming "0".
+func TestFlexString__null(t *testing.T) {
+	given := []byte(`{"source": "github", "source-id": null}`)
+	actual := NFO{}
+	assert.NoError(t, json.Unmarshal(given, &actual))
+	assert.Equal(t, FlexString(""), actual.SourceID)
+}
+
+// property: a JSON int reads as its decimal string and a JSON string reads unchanged.
+func TestFlexString__property(t *testing.T) {
+	from_int := func(given int) bool {
+		var actual FlexString
+		err := json.Unmarshal([]byte(strconv.Itoa(given)), &actual)
+		return err == nil && actual == FlexString(strconv.Itoa(given))
+	}
+	from_string := func(given string) bool {
+		b, _ := json.Marshal(given)
+		var actual FlexString
+		err := json.Unmarshal(b, &actual)
+		return err == nil && actual == FlexString(given)
+	}
+	assert.Nil(t, quick.Check(from_int, nil))
+	assert.Nil(t, quick.Check(from_string, nil))
 }

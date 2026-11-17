@@ -205,12 +205,12 @@ func slugify(str string) string {
 	return slug.Make(str)
 }
 
+var TRAILING_VERSION_REGEX = regexp.MustCompile(` v?[\d\.]+$`)
+
 // strips any trailing version information from a string.
 // "Some Title" => "Some Title", "Some Title 1.2.3" => "Some Title", "Some Title v1.2.3" => "Some Title"
 func rm_trailing_version(title string) string {
-	suffix_regex := regexp.MustCompile(` v?[\d\.]+$`)
-	nothing := ""
-	return suffix_regex.ReplaceAllString(title, nothing)
+	return TRAILING_VERSION_REGEX.ReplaceAllString(title, "")
 }
 
 // returns the given `title` as a curseforge-style slug.
@@ -256,7 +256,7 @@ func coerce_toc_data(kvs map[string]string, file_path PathToFile) TOC {
 	// ["EveryAddon_Foo.toc","AdiBags","Foo"]
 	game_track_id := ""
 	matches := game_track_regex.FindStringSubmatch(file_name)
-	if len(matches) >= 2 && matches[2] != "" {
+	if len(matches) == 3 && matches[2] != "" {
 		game_track_id = GuessGameTrack(strings.ToLower(matches[2]))
 	}
 
@@ -399,7 +399,7 @@ func ParseAllAddonTocFiles(addon_path PathToAddon) (map[FileName]TOC, error) {
 	for _, toc_path := range toc_path_list {
 		toc, err := ParseTOCFile(toc_path)
 		if err != nil {
-			slog.Warn("failed to parse .toc file, skipping", "path", addon_path, "error", err)
+			slog.Warn("failed to parse .toc file, skipping", "path", toc_path, "error", err)
 			continue
 		}
 		idx[toc.FileName] = toc // {"EveryAddon.toc": TOC{...}, ...}

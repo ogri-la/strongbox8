@@ -167,16 +167,11 @@ func classify2(sul []SourceUpdate) []SourceUpdate {
 	return sul
 }
 
-// downloads the release.json at the given `url`.
+// downloads the release.json at the given `url`. a non-2xx response is an error.
 // todo: takes a `core.App` rather than a downloader interface, which makes it awkward to
 // test.
 func download_release_json(app *core.App, url string) ([]byte, error) {
-	headers := map[string]string{}
-	resp, err := app.Download(url, headers)
-	if err != nil {
-		return nil, err
-	}
-	return resp.Bytes, nil
+	return download_ok(app, url, "release.json", nil)
 }
 
 // third classification pass: replaces guessed game tracks with those the addon author
@@ -271,8 +266,8 @@ func process_github_release_list(app *core.App, release_list []GithubRelease, kn
 		source_update_list := to_sul(r, asset_list)
 
 		// classify 1
-		for i, su := range source_update_list {
-			source_update_list[i] = classify1(r, su)
+		for j, su := range source_update_list {
+			source_update_list[j] = classify1(r, su)
 		}
 
 		// classify 2
@@ -470,10 +465,7 @@ func github_source_id_from_url(raw_url string) (string, bool) {
 	if raw_url == "" {
 		return "", false
 	}
-	if !strings.Contains(raw_url, "://") {
-		raw_url = "https://" + strings.TrimPrefix(raw_url, "//")
-	}
-	u, err := url.Parse(raw_url)
+	u, err := url.Parse(with_scheme(raw_url))
 	if err != nil {
 		return "", false
 	}

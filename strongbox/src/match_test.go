@@ -4,6 +4,7 @@ package strongbox
 // `db-addon-by-source-and-source-id`
 
 import (
+	"bw/core"
 	"bw/http_utils"
 	"os"
 	"path/filepath"
@@ -145,4 +146,35 @@ func Test_Reconcile__summary(t *testing.T) {
 	actual := capture_log(func() { assert.NoError(t, Reconcile(app)) })
 	assert.Contains(t, actual, "level=INFO")
 	assert.Contains(t, actual, "matched=1 installed=2")
+}
+
+// matching uses the addons as they are in the given results: updates found since the
+// catalogue was loaded are kept, and addons of other addons dirs are untouched.
+func Test_match_addons_in_results(t *testing.T) {
+	addon_list := installed_addons_from(t,
+		test_addon_spec{DirList: []string{"EveryAddon"}, Title: "EveryAddon"},
+		test_addon_spec{DirList: []string{"Other"}, Title: "Other"})
+	expected_updates := []SourceUpdate{su("1.2.4", GAMETRACK_RETAIL)}
+	every := addon_list[0]
+	every.SourceUpdateList = expected_updates
+	other := addon_list[1]
+	other_dir := MakeAddonsDir("/elsewhere")
+	other.AddonsDir = &other_dir
+	ca := CatalogueAddon{Source: "github", SourceID: "a/b", Name: "everyaddon", Label: "Every Addon"}
+	given := []core.Result{
+		addon_result(every),
+		core.MakeResult(NS_ADDON, other, "other"),
+		core.MakeResult(NS_CATALOGUE_ADDON, ca, "catalogue-addon:"+ca.Key()),
+	}
+
+	actual_matched, actual_installed := match_addons_in_results(given, matcher_indexes([]CatalogueAddon{ca}), every.AddonsDir.Path)
+
+	assert.Equal(t, 1, actual_matched)
+	assert.Equal(t, 1, actual_installed, "only the addons of the given addons dir")
+	actual := given[0].Item.(Addon)
+	assert.Equal(t, "Every Addon", actual.Label)
+	assert.Equal(t, expected_updates, actual.SourceUpdateList)
+	assert.True(t, given[0].Tags.Contains(core.TAG_HAS_UPDATE))
+	assert.Nil(t, given[1].Item.(Addon).CatalogueAddon, "another addons dir's addon is untouched")
+	assert.True(t, given[2].Item.(CatalogueAddon).Installed())
 }

@@ -2,6 +2,7 @@ package strongbox
 
 import (
 	"bw/core"
+	"bw/http_utils"
 	"bytes"
 	"fmt"
 	"log/slog"
@@ -996,6 +997,18 @@ func Test_classify_using_release_json__log_levels(t *testing.T) {
 	assert.Contains(t, actual, "level=DEBUG")
 	assert.NotContains(t, actual, "level=WARN")
 	assert.NotContains(t, actual, "level=ERROR")
+}
+
+// a release.json served with an error status is not used, whatever its body.
+func Test_classify_using_release_json__error_status(t *testing.T) {
+	given_body := `{"releases": [{"filename": "Addon-1.2.3.zip", "metadata": [{"flavor": "cata", "interface": 40400}]}]}`
+	app, _ := test_app_with_routes(t, map[string]http_utils.Fixture{dummy_release_json_url: {Status: 404, Body: []byte(given_body)}})
+	given := []SourceUpdate{{AssetName: "Addon-1.2.3.zip", GameTrackIDSet: mapset.NewSet(GAMETRACK_CLASSIC)}}
+
+	actual := classify_using_release_json(app, dummy_release_json_url, given)
+
+	expected := map[string][]GameTrackID{"Addon-1.2.3.zip": {GAMETRACK_CLASSIC}}
+	assert.Equal(t, expected, sul_game_tracks(actual))
 }
 
 // a random Github release list and the release.json body served for any release.

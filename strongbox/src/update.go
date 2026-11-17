@@ -39,7 +39,24 @@ func addon_releases(a Addon) []SourceUpdate {
 	return _make_addon__filter_source_updates(a.SourceUpdateList, a.AddonsDir.GameTrackID, a.AddonsDir.Strict)
 }
 
-// installs the release `release` of the addon in the result `id`, marking it busy.
+// gives the addon in the result `id` the catalogue match and updates of `a`, the addon it
+// was before installing. does nothing when there is no such result.
+func keep_match(app *core.App, id string, a Addon) {
+	if !app.HasResult(id) {
+		return
+	}
+	app.UpdateResult(id, func(r core.Result) core.Result {
+		current := r.Item.(Addon)
+		r.Item = MakeAddon(*current.AddonsDir, current.InstalledAddonGroup, current.Primary, current.NFO, a.CatalogueAddon, a.SourceUpdateList)
+		return tag_addon_result(r)
+	}).Wait()
+	mark_installed_in_state(app)
+}
+
+// installs the release `release` of the addon in the result `id`, marking it busy until
+// the addons dir is reloaded.
+// an addon strongbox did not install changes result ID once installed, see
+// `addon_result_id`: its catalogue match and updates move to the new ID.
 func install_release(app *core.App, id string, a Addon, release SourceUpdate) error {
 	target := install_target(a)
 	target.SourceUpdate = &release
@@ -50,7 +67,12 @@ func install_release(app *core.App, id string, a Addon, release SourceUpdate) er
 		return err
 	}
 	if err := ReloadAddonsDir(app, *a.AddonsDir); err != nil {
+		set_busy(app, id, false)
 		slog.Warn("updated addon but failed to reload addons dir", "error", err)
+		return nil
+	}
+	if new_id := addon_result_id(a.AddonsDir.Path, target); new_id != id {
+		keep_match(app, new_id, a)
 	}
 	return nil
 }

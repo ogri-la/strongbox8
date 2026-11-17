@@ -477,20 +477,12 @@ func InstallAddonFromURL(app *core.App, raw_url string) error {
 		return errors.New(no_release_message(relaxed, ca.Source))
 	}
 
-	zipfile, err := download_addon_update(app, addons_dir, target)
-	if err != nil {
-		return err
-	}
-	if err := check_downloaded_zip(zipfile); err != nil {
-		return err
-	}
-	if err := install_zip(addons_dir, target, zipfile, InstallOpts{}); err != nil {
+	if err := download_and_install(app, addons_dir, target, InstallOpts{}); err != nil {
 		return err
 	}
 	if err := StarCatalogueAddon(app, ca); err != nil {
 		return err
 	}
-	prune_zip_files(addons_dir, target.Name, FindSettings(app).Preferences.AddonZipsToKeep)
 	slog.Info("installed addon from URL", "addon", target.Label, "url", raw_url)
 	after_install(app, addons_dir, addon_group_id(target), sul)
 	return nil

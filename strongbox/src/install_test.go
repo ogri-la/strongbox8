@@ -506,6 +506,31 @@ func Test_UpdateAddons(t *testing.T) {
 	assert.Equal(t, "1.2.3", other.InstalledVersion, "not updateable, untouched")
 }
 
+// an addon strongbox did not install is known by its directory until it is updated, then
+// by its group ID. its catalogue match and updates must survive the change.
+func Test_UpdateAddons__unmanaged_keeps_match(t *testing.T) {
+	app, _, _ := app_with_installed(t, everyaddon_routes(t, "1.2.4"),
+		test_addon_spec{DirList: []string{"EveryAddon"}, Version: "1.2.3"})
+	catalogue_to_state(app, Catalogue{AddonSummaryList: []CatalogueAddon{everyaddon_ca}}, Catalogue{})
+	assert.NoError(t, Reconcile(app))
+	CheckForUpdates(app)
+	given := addon_results(app)[0]
+	assert.True(t, Updateable(given.Item.(Addon)))
+
+	assert.NoError(t, UpdateAddons(app, []string{given.ID}))
+
+	actual_list := addon_results(app)
+	assert.Len(t, actual_list, 1)
+	actual := actual_list[0].Item.(Addon)
+	assert.NotEqual(t, given.ID, actual_list[0].ID, "now known by its group ID")
+	assert.NotNil(t, actual.CatalogueAddon, "the catalogue match is kept")
+	assert.NotEmpty(t, actual.SourceUpdateList, "the updates found are kept")
+	assert.Equal(t, "1.2.4", actual.InstalledVersion)
+	assert.False(t, actual_list[0].Tags.Contains(core.TAG_BUSY))
+	ca := app.GetResult("catalogue-addon:" + everyaddon_ca.Key()).Item.(CatalogueAddon)
+	assert.True(t, ca.Installed(), "the catalogue addon is still marked installed")
+}
+
 func Test_UpdateAll(t *testing.T) {
 	app, path, _ := app_with_installed(t, everyaddon_routes(t, "1.2.4"),
 		test_addon_spec{DirList: []string{"EveryAddon"}, Source: SOURCE_GITHUB, SourceID: "a/b", Version: "1.2.3"})

@@ -329,7 +329,10 @@ func (app *App) UpdateResult(someid string, xform func(Result) Result) *sync.Wai
 		someval := xform(clone)
 
 		slog.Debug("updating result with new values", "id", someid, "oldval", original, "newval", someval)
-		state.Root.Item.([]Result)[result_idx] = someval
+		// a new list, so a state read before this update never changes under its reader
+		result_list := clone_results(state.Root.Item.([]Result))
+		result_list[result_idx] = someval
+		state.Root.Item = result_list
 
 		return state
 	}

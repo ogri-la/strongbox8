@@ -45,7 +45,11 @@ var VCS_DIR_SET = mapset.NewSet(".git", ".svn", ".hg")
 type FlexString string
 
 // reads a JSON string or a JSON int, storing either as a string.
+// a JSON `null` changes nothing, as `encoding/json` does for its own types.
 func (fi *FlexString) UnmarshalJSON(b []byte) error {
+	if string(b) == "null" {
+		return nil
+	}
 	if b[0] != '"' {
 		// we have an int (hopefully)
 		var i int

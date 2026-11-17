@@ -293,6 +293,26 @@ func Test_refresh_user_catalogue(t *testing.T) {
 	assert.Equal(t, 3, actual.Total)
 }
 
+// a refresh replaces only the entries it refreshed: an addon starred or unstarred while
+// the refresh ran keeps that change.
+func Test_user_catalogue_apply_refresh(t *testing.T) {
+	ab := CatalogueAddon{Source: "github", SourceID: "a/b", Label: "AB"}
+	gh := CatalogueAddon{Source: "gitlab", SourceID: "g/h", Label: "GH"}
+	xy := CatalogueAddon{Source: "github", SourceID: "x/y", Label: "XY"}
+	given_before := Catalogue{AddonSummaryList: []CatalogueAddon{ab, gh}}
+	ab_new := ab
+	ab_new.Label = "AB new"
+	gh_new := gh
+	gh_new.Label = "GH new"
+	given_refreshed := Catalogue{AddonSummaryList: []CatalogueAddon{ab_new, gh_new}}
+	given_current := Catalogue{AddonSummaryList: []CatalogueAddon{ab, xy}} // 'gh' unstarred, 'xy' starred
+
+	expected := []CatalogueAddon{ab_new, xy}
+	actual := user_catalogue_apply_refresh(given_current, given_before, given_refreshed)
+	assert.Equal(t, expected, actual.AddonSummaryList)
+	assert.Equal(t, 2, actual.Total)
+}
+
 // clj: `core_test.clj/scheduled-user-catalogue-refresh`
 func Test_user_catalogue_refresh_due(t *testing.T) {
 	now := time.Date(2026, 10, 5, 0, 0, 0, 0, time.UTC)

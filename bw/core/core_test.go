@@ -278,6 +278,28 @@ func TestObserver_SnapshotCapturesModification(t *testing.T) {
 	assert.Equal(t, "r1-updated", new_snap.GetResult("id-1").Item)
 }
 
+// a state read before an update keeps its values: readers such as `GetResult` hold it
+// without a lock while the update loop runs.
+func TestUpdateResult__earlier_state_unchanged(t *testing.T) {
+	a := NewApp()
+	a.AppendResults(MakeResult(test_ns, "r1", "id-1"))
+	a.ProcessUpdate()
+
+	given := a.State()
+	given_result := a.GetResult("id-1")
+
+	a.UpdateResult("id-1", func(r Result) Result {
+		r.Item = "r1-updated"
+		return r
+	})
+	a.ProcessUpdate()
+
+	expected := "r1"
+	assert.Equal(t, expected, given.GetResults()[0].Item)
+	assert.Equal(t, expected, given_result.Item)
+	assert.Equal(t, "r1-updated", a.GetResult("id-1").Item)
+}
+
 func TestObserver_SharedSnapshots(t *testing.T) {
 	a := NewApp()
 

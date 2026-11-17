@@ -611,11 +611,16 @@ func validate_settings(settings Settings, available func(path string) bool) (Set
 		case seen_paths.Contains(filepath.Clean(ad.Path)):
 			issue_list = append(issue_list, warn_issue("discarding duplicate addons dir: %s", ad.Path))
 		default:
-			seen_paths.Add(filepath.Clean(ad.Path))
+			// kept normalised by `filepath.Clean`, the form `settings_add_addons_dir` compares against
+			ad.Path = filepath.Clean(ad.Path)
+			seen_paths.Add(ad.Path)
 			ad_list = append(ad_list, ad)
 		}
 	}
 	settings.AddonsDirList = ad_list
+	if settings.Preferences.SelectedAddonsDir != "" {
+		settings.Preferences.SelectedAddonsDir = filepath.Clean(settings.Preferences.SelectedAddonsDir)
+	}
 
 	// catalogue locations
 	cl_list := []CatalogueLocation{}

@@ -89,3 +89,18 @@ func Test_db_catalogue_empty__not_a_catalogue(t *testing.T) {
 	_, err := db_catalogue_empty(app)
 	assert.ErrorContains(t, err, "is not a catalogue")
 }
+
+// with several fields missing, the first in field order is named, every time.
+func Test_missing_catalogue_field__deterministic(t *testing.T) {
+	given := catalogue_addon_required{} // every field missing
+	expected := "url"
+	for range 50 {
+		assert.Equal(t, expected, missing_catalogue_field(given))
+	}
+	assert.Equal(t, "", missing_catalogue_field(catalogue_addon_required{
+		URL: lenient[string]{Val: "u", Present: true}, Name: lenient[string]{Val: "n", Present: true},
+		Label: lenient[string]{Val: "l", Present: true}, UpdatedDate: lenient[string]{Val: "d", Present: true},
+		Source: lenient[string]{Val: "s", Present: true}, SourceID: lenient[FlexString]{Val: "i", Present: true},
+		GameTrackIDList: lenient[[]GameTrackID]{Present: true},
+	}))
+}

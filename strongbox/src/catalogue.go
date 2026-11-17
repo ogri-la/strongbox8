@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 )
@@ -327,19 +328,23 @@ type catalogue_addon_required struct {
 	GameTrackIDList lenient[[]GameTrackID] `json:"game-track-list"`
 }
 
-// returns the problem with a catalogue entry missing a required field, or "".
+// returns the first required field, in field order, a catalogue entry is missing, or "".
 func missing_catalogue_field(req catalogue_addon_required) string {
-	for field, ok := range map[string]bool{
-		"url":             req.URL.ok() && req.URL.Val != "",
-		"name":            req.Name.ok() && req.Name.Val != "",
-		"label":           req.Label.ok() && req.Label.Val != "",
-		"updated-date":    req.UpdatedDate.ok() && req.UpdatedDate.Val != "",
-		"source":          req.Source.ok() && req.Source.Val != "",
-		"source-id":       req.SourceID.ok() && req.SourceID.Val != "",
-		"game-track-list": req.GameTrackIDList.ok(),
+	// a sequence, not a map, so the field named is the same every time
+	for _, check := range []struct {
+		field string
+		ok    bool
+	}{
+		{"url", req.URL.ok() && req.URL.Val != ""},
+		{"name", req.Name.ok() && req.Name.Val != ""},
+		{"label", req.Label.ok() && req.Label.Val != ""},
+		{"updated-date", req.UpdatedDate.ok() && req.UpdatedDate.Val != ""},
+		{"source", req.Source.ok() && req.Source.Val != ""},
+		{"source-id", req.SourceID.ok() && req.SourceID.Val != ""},
+		{"game-track-list", req.GameTrackIDList.ok()},
 	} {
-		if !ok {
-			return field
+		if !check.ok {
+			return check.field
 		}
 	}
 	return ""
@@ -762,9 +767,15 @@ func user_catalogue_remove(cat Catalogue, key string) Catalogue {
 	return cat
 }
 
+// held while the user catalogue file is read, changed and written, so concurrent changes,
+// such as a star during a background refresh, are never lost from the file.
+var user_catalogue_lock sync.Mutex
+
 // changes the user catalogue with `fn`, writes it and puts it into state alongside the
-// selected catalogue.
+// selected catalogue. changes are applied one at a time.
 func update_user_catalogue(app *core.App, fn func(Catalogue) Catalogue) error {
+	user_catalogue_lock.Lock()
+	defer user_catalogue_lock.Unlock()
 	path := app.State().GetKeyVal("strongbox.paths.user-catalogue-file")
 	user := fn(read_user_catalogue(path))
 	if err := write_user_catalogue(path, user, time.Now()); err != nil {
@@ -815,6 +826,34 @@ func refresh_user_catalogue(user Catalogue, full Catalogue, find_addon func(Cata
 	return refreshed
 }
 
+// returns `current` with each entry that was in `before` replaced by its refreshed entry
+// in `refreshed`. `refreshed` is `before` refreshed, entry for entry, see
+// `refresh_user_catalogue`.
+// entries added to or removed from `current` since `before` was read keep that change.
+func user_catalogue_apply_refresh(current Catalogue, before Catalogue, refreshed Catalogue) Catalogue {
+	refreshed_idx := map[string]CatalogueAddon{} // key before the refresh => refreshed entry
+	for i, ca := range before.AddonSummaryList {
+		if i < len(refreshed.AddonSummaryList) {
+			refreshed_idx[ca.Key()] = refreshed.AddonSummaryList[i]
+		}
+	}
+	out := current
+	out.AddonSummaryList = make([]CatalogueAddon, 0, len(current.AddonSummaryList))
+	seen := map[string]bool{}
+	for _, ca := range current.AddonSummaryList {
+		if newer, present := refreshed_idx[ca.Key()]; present {
+			ca = newer
+		}
+		if seen[ca.Key()] {
+			continue
+		}
+		seen[ca.Key()] = true
+		out.AddonSummaryList = append(out.AddonSummaryList, ca)
+	}
+	out.Total = len(out.AddonSummaryList)
+	return out
+}
+
 // returns `true` when the user catalogue is due a scheduled refresh: the preference is on
 // and it was last written `USER_CATALOGUE_MAX_AGE` or more before `now`.
 // a user catalogue with no addons is never due.
@@ -834,6 +873,8 @@ func user_catalogue_refresh_due(user Catalogue, keep_updated bool, now time.Time
 // from its host, then writes it once and puts it into state.
 // a full catalogue that cannot be had is not an error: every entry is then looked up at
 // its host.
+// the lookups do not hold the user catalogue lock: an addon starred or unstarred while
+// they run keeps that change, see `user_catalogue_apply_refresh`.
 // clj: `core.clj/refresh-user-catalogue`
 func RefreshUserCatalogue(app *core.App) error {
 	path := app.State().GetKeyVal("strongbox.paths.user-catalogue-file")
@@ -864,10 +905,11 @@ func RefreshUserCatalogue(app *core.App) error {
 	job := app.StartJob("refreshing user catalogue", 0)
 	defer job.Finish()
 	refreshed := refresh_user_catalogue(user, full, find_addon)
-	if err := write_user_catalogue(path, refreshed, time.Now()); err != nil {
-		return fmt.Errorf("failed to write user catalogue: %w", err)
+	if err := update_user_catalogue(app, func(current Catalogue) Catalogue {
+		return user_catalogue_apply_refresh(current, user, refreshed)
+	}); err != nil {
+		return err
 	}
-	catalogue_to_state(app, loaded_selected_catalogue(app), refreshed)
 	slog.Info("user catalogue refreshed", "num-addons", len(refreshed.AddonSummaryList))
 	return nil
 }

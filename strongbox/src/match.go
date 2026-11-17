@@ -105,6 +105,20 @@ func matcher_indexes(db []CatalogueAddon) []map[string]CatalogueAddon {
 	return idx_list
 }
 
+// returns `a` composed again with its catalogue match in `idx_list`, and `true`, or with
+// no match and `false`. the updates already found are kept.
+func matched_addon(a Addon, idx_list []map[string]CatalogueAddon) (Addon, bool) {
+	var ca_ptr *CatalogueAddon
+	ca, rule, ok := match_addon(a, idx_list)
+	if ok {
+		ca_ptr = &ca
+		slog.Debug("matched addon to catalogue", "addon", a.Label, "rule", rule, "catalogue-addon", ca.Label)
+	} else if !a.IsIgnored {
+		slog.Info("addon not found in the catalogue", "addon", a.Label, "dir", a.DirName)
+	}
+	return MakeAddon(*a.AddonsDir, a.InstalledAddonGroup, a.Primary, a.NFO, ca_ptr, a.SourceUpdateList), ok
+}
+
 // returns each addon in `addon_list` composed again with its catalogue match, or with no
 // match when none is found, keeping the updates already found. also returns how many
 // were matched.
@@ -113,45 +127,13 @@ func match_addon_list(db []CatalogueAddon, addon_list []Addon) ([]Addon, int) {
 	matched := 0
 	out := make([]Addon, 0, len(addon_list))
 	for _, a := range addon_list {
-		var ca_ptr *CatalogueAddon
-		if ca, rule, ok := match_addon(a, idx_list); ok {
-			ca_ptr = &ca
+		ma, ok := matched_addon(a, idx_list)
+		if ok {
 			matched++
-			slog.Debug("matched addon to catalogue", "addon", a.Label, "rule", rule, "catalogue-addon", ca.Label)
-		} else if !a.IsIgnored {
-			slog.Info("addon not found in the catalogue", "addon", a.Label, "dir", a.DirName)
 		}
-		out = append(out, MakeAddon(*a.AddonsDir, a.InstalledAddonGroup, a.Primary, a.NFO, ca_ptr, a.SourceUpdateList))
+		out = append(out, ma)
 	}
 	return out, matched
-}
-
-// matches the installed addons in the selected addons dir against the loaded catalogue,
-// updating them in place in app state.
-// returns an error when no addons dir is selected or no catalogue is loaded.
-// clj: `core.clj/match-all-installed-addons-with-catalogue`
-func Reconcile(app *core.App) error {
-	addons_dir, err := selected_addon_dir(app)
-	if err != nil {
-		return errors.New("failed to match addons with the catalogue: no addons directory selected")
-	}
-	cat, ok := loaded_catalogue(app)
-	if !ok {
-		return errors.New("failed to match addons with the catalogue: no catalogue loaded")
-	}
-
-	result_list := installed_addons(app, addons_dir)
-	addon_list := core.ItemList[Addon](result_list...)
-	matched_list, num_matched := match_addon_list(cat.AddonSummaryList, addon_list)
-	slog.Info("matched installed addons with the catalogue", "matched", num_matched, "installed", len(addon_list))
-
-	update_idx := map[string]Addon{} // result ID => matched addon
-	for i, r := range result_list {
-		update_idx[r.ID] = matched_list[i]
-	}
-	replace_addons_in_state(app, update_idx)
-	mark_installed_in_state(app)
-	return nil
 }
 
 // marks each catalogue addon in `result_list` installed when an addon in the addons dir at
@@ -172,6 +154,54 @@ func mark_installed(result_list []core.Result, addons_dir_path string) {
 		r.Item = ca
 		result_list[i] = r
 	}
+}
+
+// matches each addon in `result_list` from the addons dir at `addons_dir_path` against
+// `idx_list`, retagging it, then marks the matched catalogue addons installed. changes
+// `result_list` in place. returns how many addons were matched and how many there are.
+func match_addons_in_results(result_list []core.Result, idx_list []map[string]CatalogueAddon, addons_dir_path string) (int, int) {
+	num_matched, num_installed := 0, 0
+	for i, r := range result_list {
+		a, is_addon := r.Item.(Addon)
+		if !is_addon || a.AddonsDir == nil || a.AddonsDir.Path != addons_dir_path {
+			continue
+		}
+		num_installed++
+		ma, ok := matched_addon(a, idx_list)
+		if ok {
+			num_matched++
+		}
+		r.Item = ma
+		result_list[i] = tag_addon_result(r)
+	}
+	mark_installed(result_list, addons_dir_path)
+	return num_matched, num_installed
+}
+
+// matches the installed addons in the selected addons dir against the loaded catalogue,
+// updating them in place in app state.
+// the match is made from the addons in state as the update applies, so updates found by a
+// concurrent check are not lost.
+// returns an error when no addons dir is selected or no catalogue is loaded.
+// clj: `core.clj/match-all-installed-addons-with-catalogue`
+func Reconcile(app *core.App) error {
+	addons_dir, err := selected_addon_dir(app)
+	if err != nil {
+		return errors.New("failed to match addons with the catalogue: no addons directory selected")
+	}
+	cat, ok := loaded_catalogue(app)
+	if !ok {
+		return errors.New("failed to match addons with the catalogue: no catalogue loaded")
+	}
+
+	idx_list := matcher_indexes(cat.AddonSummaryList)
+	num_matched, num_installed := 0, 0
+	app.UpdateState(func(old_state core.State) core.State {
+		num_matched, num_installed = match_addons_in_results(old_state.GetResults(), idx_list, addons_dir.Path)
+		return old_state
+	}).Wait()
+	slog.Info("matched installed addons with the catalogue", "matched", num_matched, "installed", num_installed)
+	return nil
 }
 
 // marks the catalogue addons matched to an addon in the selected addons dir as installed.
