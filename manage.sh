@@ -16,6 +16,7 @@ if test ! "$cmd"; then
     echo "  fixtures     build/regenerate test fixtures"
     echo "  lint         run code linter"
     echo "  release      build project for distribution"
+    echo "  setup        clone dependencies that are not Go modules"
     echo "  test         run tests"
     echo "  update-deps  update project dependencies"
     exit 1
@@ -102,9 +103,7 @@ elif test "$cmd" = "build"; then
     exit 0
 
 elif test "$cmd" = "clean"; then
-    if [ ! -d "atk" ]; then
-        git clone https://github.com/torkus/atk
-    fi
+    ./manage.sh setup
 
     # files
     tbd=(
@@ -209,7 +208,15 @@ elif test "$cmd" = "release"; then
 
     exit 0
 
+elif test "$cmd" = "setup"; then
+    # the `go.work` workspace uses this fork of `visualfc/atk`
+    if [ ! -d "atk" ]; then
+        git clone https://github.com/torkus/atk
+    fi
+    exit 0
+
 elif test "$cmd" = "test"; then
+    ./manage.sh setup
     # -race 'detect data races'. checkptr, which -race turns on, is off: the atk fork passes
     # integer handles to C as pointers and fails it before any test runs.
     race="-race -gcflags=all=-d=checkptr=0"

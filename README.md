@@ -55,7 +55,7 @@ Then:
 ```shell
 git clone https://github.com/ogri-la/strongbox8
 cd strongbox8
-./manage.sh clean # clones my fork of `visualfc/atk`, a Go tcl/tk wrapper
+./manage.sh setup # clones my fork of `visualfc/atk`, a Go tcl/tk wrapper
 ./manage.sh build
 ```
 

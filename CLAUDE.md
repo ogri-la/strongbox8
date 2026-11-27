@@ -6,6 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 All development tasks are managed through the `./manage.sh` script:
 
+- `./manage.sh setup` - Clone `atk` when missing
 - `./manage.sh build` - Build the project (runs clean first)
 - `./manage.sh test` - Run all tests across modules
 - `./manage.sh coverage` - Run tests and generate coverage report
@@ -29,7 +30,7 @@ The project uses Go workspaces with three main modules:
    - HTTP utilities and form validation
 
 3. **atk/** - Go wrapper for Tcl/TK (external dependency)
-   - Cloned automatically during `./manage.sh clean`
+   - Cloned by `./manage.sh setup`, which `clean`, `build` and `test` run first
    - Fork of visualfc/atk maintained by project author
 
 ### Key Components
