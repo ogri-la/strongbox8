@@ -472,3 +472,11 @@ supported`. Both arm64 binaries are to be compressed together when UPX
 supports win64/arm64. A compressed `linux-arm64` has not been run; it
 needs a test on arm64 hardware before it is published.
 ---
+title: Fix lost updates when catalogue loads and installs write stale state
+added: 2026-11-18
+effort: medium
+tags: strongbox, state, concurrency
+summary: Catalogue loading and post-install steps write back state read before slow work, discarding concurrent changes
+
+A star added while the catalogue is being fetched is saved to disk but missing from the UI until the next load. The post-install step has the same read-then-write-back pattern that addon reconciliation had before the code review fixes.
+---
