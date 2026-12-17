@@ -17,7 +17,9 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -32,13 +34,6 @@ import (
 var TCLTK_FS embed.FS
 
 // ---
-
-type UIColumn struct {
-	Title       string
-	HiddenTitle bool
-	Hidden      bool
-	MaxWidth    int
-}
 
 // called for each row when the user types in the search box.
 // `input` is the raw user input.
@@ -168,6 +163,7 @@ type GUITab struct {
 	title                string                       // name of tab
 	filter               func(core.Result) bool       // results in table are filtered by this
 	column_list          []UIColumn                   // available columns and their properties for this tab
+	declared_titles      mapset.Set[string]           // titles of the columns the tab has declared, see `SetColumnAttrs`
 	ItemFkeyIndex        map[string]string            // a mapping of app item IDs => tablelist 'full key'
 	FkeyItemIndex        map[string]string            // a mapping of tablelist 'full key' => app item IDs
 	IgnoreMissingParents bool                         // results with a parent that are missing get a parent_id of '-1' (top-level)
@@ -241,6 +237,112 @@ func (tab *GUITab) RowCell(result_id string, column string) string {
 		}
 	}
 	return ""
+}
+
+// returns the list of known columns.
+// must be called within a TkSync block.
+func known_columns(tree *tk.Tablelist) []string {
+	return tree.ColumnNames(tree.ColumnCount())
+}
+
+// adds each column in `new_col_list` to the tablelist `tree`, skipping those that already
+// exist.
+// an existing column's attributes are not updated.
+// returns the titles of the columns added.
+// must be called on the Tk thread.
+func set_tablelist_cols(new_col_list []UIColumn, tree *tk.Tablelist) mapset.Set[string] {
+	kc := known_columns(tree)
+	known_cols := map[string]bool{}
+	for _, title := range kc {
+		known_cols[title] = true
+	}
+
+	tk_col_list := []*tk.TablelistColumn{}
+	for _, col := range new_col_list {
+		_, present := known_cols[col.Title]
+		if present {
+			slog.Debug("column exists, skipping", "col", col.Title)
+			continue
+		}
+
+		slog.Debug("column not found, creating", "col", col.Title)
+
+		tk_col_list = append(tk_col_list, tablelist_column(col))
+		known_cols[col.Title] = true
+	}
+
+	created := mapset.NewSet[string]()
+	if len(tk_col_list) > 0 {
+		tree.InsertColumnsEx(len(kc), tk_col_list)
+		for _, tk_col := range tk_col_list {
+			created.Add(tk_col.Title)
+		}
+	}
+	return created
+}
+
+// returns the index of the column titled `title` in the tab's table, or -1 when there is
+// no such column.
+// must be called on the Tk thread.
+func (tab *GUITab) column_index(title string) int {
+	return slices.Index(known_columns(tab.table_widj.Tablelist), title)
+}
+
+// returns the value of the Tablelist column option `option`, such as "-hide" or
+// "-width", of the column titled `title`.
+// returns "" when the tab has no such column.
+// must be called on the Tk thread.
+func (tab *GUITab) ColumnOption(title string, option string) string {
+	idx := tab.column_index(title)
+	if idx < 0 {
+		return ""
+	}
+	out, err := tk.MainInterp().EvalAsString(fmt.Sprintf("%v columncget %v %v", tab.table_widj.Tablelist.Id(), idx, option))
+	if err != nil {
+		slog.Error("failed to read column option", "column", title, "option", option, "error", err)
+		return ""
+	}
+	return out
+}
+
+// returns the width in pixels of the column titled `title`, stretching and margins
+// included, as its header label shows it.
+// returns 0 when the tab has no such column or the column is hidden.
+// must be called on the Tk thread.
+func (tab *GUITab) ColumnWidth(title string) int {
+	idx := tab.column_index(title)
+	if idx < 0 {
+		return 0
+	}
+	script := "if {[%[1]v columncget %[2]v -hide]} {list 0} else {%[1]v columnwidth %[2]v -total}"
+	width, err := tk.MainInterp().EvalAsInt(fmt.Sprintf(script, tab.table_widj.Tablelist.Id(), idx))
+	if err != nil {
+		slog.Error("failed to read column width", "column", title, "error", err)
+		return 0
+	}
+	return width
+}
+
+// returns the width in pixels of the blank space to the right of the last visible column
+// of the tab's table. a negative width is how much wider the columns are than the table.
+// must be called on the Tk thread.
+func (tab *GUITab) BlankWidth() int {
+	// the header holds the column labels and is as wide as the space the columns share
+	script := `
+		set w %v
+		set blank [winfo width [set ::tablelist::ns${w}::data(hdr)]]
+		for {set c 0} {$c < [$w columncount]} {incr c} {
+			if {![$w columncget $c -hide]} {
+				incr blank -[$w columnwidth $c -total]
+			}
+		}
+		set blank`
+	blank, err := tk.MainInterp().EvalAsInt(fmt.Sprintf(script, tab.table_widj.Tablelist.Id()))
+	if err != nil {
+		slog.Error("failed to read the table's blank width", "error", err)
+		return 0
+	}
+	return blank
 }
 
 func (tab *GUITab) OpenDetails() {
@@ -468,90 +570,122 @@ func (tab *GUITab) SetTitle(title string) {
 	})
 }
 
+// hides or shows the column at `idx` of `tree`, when it is not already so.
+// must be called on the Tk thread.
+func set_column_hidden(tree *tk.Tablelist, idx int, hide bool) {
+	current, err := tk.MainInterp().EvalAsString(fmt.Sprintf("%v columncget %v -hide", tree.Id(), idx))
+	if err != nil {
+		slog.Error("failed to read whether a column is hidden", "column", idx, "error", err)
+		return
+	}
+	if (current == "1") == hide {
+		return
+	}
+	if err := tree.ColumnConfigure(core.IntToString(idx), tk.WidgetAttr{Key: "hide", Value: strconv.FormatBool(hide)}); err != nil {
+		slog.Error("failed to hide or show a column", "column", idx, "hide", hide, "error", err)
+	}
+}
+
+// sets the kind and widths of the existing column at `idx` of `tree` from `col`, see
+// `tablelist_column`.
+// must be called on the Tk thread.
+func set_column_widths(tree *tk.Tablelist, idx int, col UIColumn) {
+	tk_col := tablelist_column(col)
+	err := tree.ColumnConfigure(core.IntToString(idx),
+		tk.WidgetAttr{Key: "width", Value: tk_col.Width},
+		tk.WidgetAttr{Key: "maxwidth", Value: tk_col.MaxWidth})
+	if err != nil {
+		slog.Error("failed to set column widths", "column", col.Title, "error", err)
+	}
+}
+
+// moves the text of each placeholder row of `tab` from the column at `from` to the column
+// at `to`, see `insert_placeholder_row`.
+// must be called on the Tk thread.
+func move_placeholder_text(tab *GUITab, from int, to int) {
+	script := "%[1]v cellconfigure %[2]v,%[3]v -text {}; %[1]v cellconfigure %[2]v,%[4]v -text ..."
+	for result_id, fkey := range tab.placeholder_rows {
+		if _, err := tk.MainInterp().EvalAsString(fmt.Sprintf(script, tab.table_widj.Tablelist.Id(), fkey, from, to)); err != nil {
+			slog.Error("failed to move placeholder text", "result-id", result_id, "error", err)
+		}
+	}
+}
+
+// sets the order, visibility and stretching of the columns of `tab` from `tab.column_list`.
+// the declared columns come first, in declared order. a column that is not declared is
+// hidden. the tree's expand controls go in the first visible column.
+// every column must already exist in the table.
+// must be called on the Tk thread.
+func apply_column_layout(tab *GUITab) {
+	tree := tab.table_widj.Tablelist
+
+	wanted := column_titles(tab.column_list)
+	known := known_columns(tree)
+	for _, title := range wanted {
+		if !slices.Contains(known, title) {
+			slog.Error("declared column is missing from the table", "column", title)
+		}
+	}
+	move_list, order := column_moves(known, wanted)
+	for _, move := range move_list {
+		if err := tree.MoveColumn(move[0], move[1]); err != nil {
+			slog.Error("failed to move column", "from", move[0], "to", move[1], "error", err)
+		}
+	}
+
+	hide_list := column_hide_states(order, tab.column_list)
+	for idx, hide := range hide_list {
+		set_column_hidden(tree, idx, hide)
+	}
+
+	stretch_idx_list := []string{}
+	for _, idx := range stretch_indices(order, tab.column_list) {
+		stretch_idx_list = append(stretch_idx_list, core.IntToString(idx))
+	}
+	if err := tree.SetNativeAttribute("stretch", strings.Join(stretch_idx_list, " ")); err != nil {
+		slog.Error("failed to set the stretch columns", "columns", stretch_idx_list, "error", err)
+	}
+
+	tree_col := first_visible_index(hide_list)
+	old_tree_col, err := tk.MainInterp().EvalAsInt(tree.Id() + " cget -treecolumn")
+	if err != nil {
+		slog.Error("failed to read the tree column", "error", err)
+	} else if old_tree_col != tree_col {
+		move_placeholder_text(tab, old_tree_col, tree_col)
+	}
+	if err := tree.TreeColumn(tree_col); err != nil {
+		slog.Error("failed to set the tree column", "error", err)
+	}
+}
+
 // declares the columns of this tab, replacing whatever was declared before.
 // a column not in `column_list`, or marked hidden in it, is hidden.
 // the columns are re-ordered to match the order given.
+// a column's kind and widths apply when the column is first declared, so widths the user
+// chose are kept when the tab declares its columns again. which columns stretch is set on
+// each call.
 // columns are otherwise created as rows are added to the table.
+// panics when `column_list` is invalid, see `ValidateColumns`.
 func (tab *GUITab) SetColumnAttrs(column_list []UIColumn) {
+	if err := ValidateColumns(column_list); err != nil {
+		var title string
+		tab.gui.TkSync(func() { title = tab.title })
+		slog.Error("invalid column declaration", "tab", title, "error", err)
+		panic("programming error")
+	}
 	tab.gui.TkSync(func() {
-		// hide
-		old_col_titles := mapset.NewSet[string]()
-		for _, col := range tab.column_list {
-			old_col_titles.Add(col.Title)
-		}
-
-		new_col_idx := map[string]UIColumn{}
+		tree := tab.table_widj.Tablelist
+		created := set_tablelist_cols(column_list, tree)
+		known := known_columns(tree)
+		// a column that rows created before it was declared takes its declared widths now
 		for _, col := range column_list {
-			new_col_idx[col.Title] = col
-		}
-
-		// columns in old that are not in new
-		new_col_titles := mapset.NewSetFromMapKeys(new_col_idx)
-		cols_to_hide := old_col_titles.Difference(new_col_titles)
-
-		// a column's position is needed to hide it, and a new column may not exist yet
-		to_be_hidden := []int{}
-		for pos, col := range tab.column_list {
-			if cols_to_hide.Contains(col.Title) {
-				slog.Debug("hiding column, column present in old but not new", "column", col, "pos", pos)
-				to_be_hidden = append(to_be_hidden, pos)
-			} else {
-				// column present in both old and new,
-				// however! col.Hidden attribute may have changed.
-				// todo: there may be more attributes to diff in future
-				new_col := new_col_idx[col.Title]
-				if col.Hidden != new_col.Hidden && new_col.Hidden {
-					slog.Debug("hiding column, Hidden attribute has changed", "old-column", col, "new-column", new_col, "pos", pos)
-					to_be_hidden = append(to_be_hidden, pos)
-				}
+			if !created.Contains(col.Title) && !tab.declared_titles.Contains(col.Title) {
+				set_column_widths(tree, slices.Index(known, col.Title), col)
 			}
+			tab.declared_titles.Add(col.Title)
 		}
-		tab.table_widj.ToggleColumnHide2(to_be_hidden)
-
-		// order
-		// - https://www.nemethi.de/tablelist/tablelistWidget.html#movecolumn
-		new_col_pos_idx := map[string]int{}
-		for i, col := range column_list {
-			new_col_pos_idx[col.Title] = i
-		}
-		for old_pos, old_col := range tab.column_list {
-			new_pos, present := new_col_pos_idx[old_col.Title]
-			if !present {
-				// problem here? if cols are not present, `old_pos`
-				slog.Debug("skipping col, not present in new", "col", old_col, "col-pos", old_pos)
-				continue
-			}
-			if new_pos != old_pos {
-				slog.Debug("moving col", "col", old_col, "col-pos", old_pos, "new-pos", new_pos)
-				tab.table_widj.MoveColumn(old_pos, new_pos)
-			} else {
-				slog.Debug("NOT moving col", "col", old_col, "col-pos", old_pos, "new-pos", new_pos)
-			}
-		}
-
-		// attrs
-		set_tablelist_cols(column_list, tab.table_widj.Tablelist)
-
-		/*
-			for i, col := range column_list {
-
-				// urgh. this mapping between ui.Column and tk.TablelistColumn needs something.
-				// https://www.nemethi.de/tablelist/tablelistWidget.html#col_options
-				attrs := []tk.WidgetAttr{}
-
-				if col.MaxWidth != 0 {
-					attrs = append(attrs, tk.WidgetAttr{Key: "maxwidth", Value: col.MaxWidth})
-				}
-				if len(attrs) > 0 {
-					tab.table_widj.ColumnConfigure(core.IntToString(i), attrs...)
-				}
-			}
-		*/
-
-		// set arrow column in case it has moved ...
-		tab.table_widj.TreeColumn(0)
-
 		tab.column_list = column_list
+		apply_column_layout(tab)
 	})
 }
 
@@ -590,7 +724,12 @@ func insert_placeholder_row(tab *GUITab, result_id string, parent_fkey string) b
 	if len(cells) == 0 {
 		cells = []string{""}
 	}
-	cells[0] = "..."
+	// the text goes in the column with the expand controls, the first visible one
+	tree_col, err := tk.MainInterp().EvalAsInt(tab.table_widj.Tablelist.Id() + " cget -treecolumn")
+	if err != nil || tree_col >= len(cells) {
+		tree_col = 0
+	}
+	cells[tree_col] = "..."
 
 	fkey_list := tab.table_widj.InsertChildList(parent_fkey, 0, [][]string{cells})
 	if len(fkey_list) != 1 {
@@ -966,46 +1105,6 @@ func build_treeview_row(result_list []core.Result, col_list []UIColumn) ([]Row, 
 	return row_list, col_list
 }
 
-// returns the list of known columns.
-// must be called within a TkSync block.
-func known_columns(tree *tk.Tablelist) []string {
-	return tree.ColumnNames(tree.ColumnCount())
-}
-
-// adds each column in `new_col_list` to the tablelist `tree`, skipping those that already
-// exist.
-// an existing column's attributes are not updated.
-// must be called on the Tk thread.
-func set_tablelist_cols(new_col_list []UIColumn, tree *tk.Tablelist) {
-	kc := known_columns(tree)
-	known_cols := map[string]bool{}
-	for _, title := range kc {
-		known_cols[title] = true
-	}
-
-	tk_col_list := []*tk.TablelistColumn{}
-	for _, col := range new_col_list {
-		_, present := known_cols[col.Title]
-		if present {
-			slog.Debug("column exists, skipping", "col", col.Title)
-			continue
-		}
-
-		slog.Debug("column not found, creating", "col", col.Title)
-
-		tk_col := tk.NewTablelistColumn()
-		tk_col.Title = col.Title
-		tk_col.MaxWidth = col.MaxWidth
-
-		tk_col_list = append(tk_col_list, tk_col)
-		known_cols[col.Title] = true
-	}
-
-	if len(tk_col_list) > 0 {
-		tree.InsertColumnsEx(len(kc), tk_col_list)
-	}
-}
-
 // ---
 
 func details_widj(gui *GUIUI, parent tk.Widget, onclosefn func(), body tk.Widget) *DetailsWidj {
@@ -1125,9 +1224,9 @@ func AddTab(gui *GUIUI, title string, viewfn core.ViewFilter) {
 		paned.HidePane(1, true)
 	}, nil)
 
-	paned.AddWidget(table_widj, &tk.WidgetAttr{"minsize", "50p"}, &tk.WidgetAttr{"stretch", "always"})
+	paned.AddWidget(table_widj, &tk.WidgetAttr{Key: "minsize", Value: "50p"}, &tk.WidgetAttr{Key: "stretch", Value: "always"})
 
-	paned.AddWidget(d_widj, &tk.WidgetAttr{"minsize", "50p"}, &tk.WidgetAttr{"width", "50p"})
+	paned.AddWidget(d_widj, &tk.WidgetAttr{Key: "minsize", Value: "50p"}, &tk.WidgetAttr{Key: "width", Value: "50p"})
 	paned.HidePane(1, true)
 
 	tab_body.AddWidgetEx(paned, tk.FillBoth, true, 0)
@@ -1146,6 +1245,7 @@ func AddTab(gui *GUIUI, title string, viewfn core.ViewFilter) {
 		ItemFkeyIndex:    map[string]string{},
 		FkeyItemIndex:    map[string]string{},
 		expanded_rows:    mapset.NewSet[string](),
+		declared_titles:  mapset.NewSet[string](),
 		placeholder_rows: map[string]string{},
 		row_cells:        map[string]map[string]string{},
 		hidden_rows:      mapset.NewSet[string](),
@@ -1417,9 +1517,12 @@ func add_row_to_tree(gui *GUIUI, tab *GUITab, snapshot map[string]core.Result, i
 		row_list, col_list := build_treeview_row(bunch, tab.column_list)
 
 		// todo: col_idx and col_list should be updated in-place.
+		changed := !slices.Equal(column_titles(tab.column_list), column_titles(col_list))
 		tab.column_list = col_list
 
-		set_tablelist_cols(col_list, tree.Tablelist)
+		if created := set_tablelist_cols(col_list, tree.Tablelist); changed || !created.IsEmpty() {
+			apply_column_layout(tab)
+		}
 
 		child_idx := 0 // where in list of children to add this child (if is child)
 		_insert_treeview_items(tree.Tablelist, parent_id, child_idx, row_list, col_list, tab.ItemFkeyIndex, tab.FkeyItemIndex)
@@ -1532,10 +1635,6 @@ func update_row_in_tree(gui *GUIUI, tab *GUITab, snapshot map[string]core.Result
 	}
 
 	tree := tab.table_widj
-
-	if false {
-		set_tablelist_cols(tab.column_list, tree.Tablelist)
-	}
 
 	row_list, col_list := build_treeview_row([]core.Result{result}, tab.column_list)
 
@@ -2232,6 +2331,17 @@ package require Tablelist 7.6`)
 		_, err = tk.MainInterp().EvalAsString(`
 proc ::bw::bgerror {msg options} {
     ::bw::log_background_error $msg [dict get $options -errorinfo]
+    # an error between a table's setbusycursor and restorecursor would leave the busy
+    # cursor on for good. the restore waits for the event loop, as this handler can run
+    # inside the idle tasks of a later setbusycursor.
+    after 0 {
+        foreach ns [namespace children ::tablelist ns*] {
+            set win [string range [namespace tail $ns] 2 end]
+            if {[winfo exists $win]} {
+                catch {$win restorecursor}
+            }
+        }
+    }
 }
 interp bgerror {} ::bw::bgerror`)
 		core.PanicOnErr(err)

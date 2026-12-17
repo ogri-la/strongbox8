@@ -57,13 +57,27 @@ func handle_flags() {
 	slog.SetDefault(slog.New(tint.NewHandler(os.Stderr, &tint.Options{Level: logging_level})))
 }
 
-// the widest an installed tab column may grow, by column key.
-var installed_column_max_width = map[string]int{
-	core.ITEM_FIELD_NAME: 30,
-	core.ITEM_FIELD_DESC: 75,
-	"installed-version":  15,
-	"available-version":  15,
-	"combined-version":   25,
+// the widest a column grows to show its values, in characters.
+// Tablelist's character is the width of "0", wider than most letters, so 30 shows about
+// 40 letters of a name: about 99% of catalogue addon names. the versions follow strongbox 7.
+const (
+	name_max_width     = 30
+	desc_max_width     = 100
+	tags_max_width     = 20
+	version_max_width  = 25
+	combined_max_width = 30 // a version prefixed with "(ignored) " or "(pinned) "
+)
+
+// the installed tab's column declarations, by column key. a key not present is a fit
+// column with no maximum width.
+// the description is the stretch column: its values are prose, so it gives up width first.
+var installed_column_attrs = map[string]ui.UIColumn{
+	core.ITEM_FIELD_NAME: {MaxWidth: name_max_width},
+	core.ITEM_FIELD_DESC: {Stretch: true, MinWidth: 20, MaxWidth: desc_max_width},
+	"tags":               {MaxWidth: tags_max_width},
+	"installed-version":  {MaxWidth: version_max_width},
+	"available-version":  {MaxWidth: version_max_width},
+	"combined-version":   {MaxWidth: combined_max_width},
 }
 
 // returns the installed tab's columns, showing those named in `selected_columns`.
@@ -71,9 +85,33 @@ func installed_columns(selected_columns []string) []ui.UIColumn {
 	shown := strongbox.SelectedColumnKeys(selected_columns)
 	column_list := []ui.UIColumn{}
 	for _, key := range strongbox.InstalledColumnKeys() {
-		column_list = append(column_list, ui.UIColumn{Title: key, MaxWidth: installed_column_max_width[key], Hidden: !shown.Contains(key)})
+		col := installed_column_attrs[key]
+		col.Title = key
+		col.Hidden = !shown.Contains(key)
+		column_list = append(column_list, col)
 	}
 	return column_list
+}
+
+// returns the search tab's columns. the description is the stretch column.
+func search_columns() []ui.UIColumn {
+	return []ui.UIColumn{
+		{Title: "source", Hidden: true},
+		{Title: core.ITEM_FIELD_NAME, MaxWidth: name_max_width},
+		{Title: core.ITEM_FIELD_DESC, Stretch: true, MinWidth: 30, MaxWidth: desc_max_width},
+		{Title: "tags", MaxWidth: tags_max_width},
+		{Title: core.ITEM_FIELD_DATE_UPDATED, Hidden: true},
+		{Title: "downloads"},
+		{Title: "installed"},
+	}
+}
+
+// returns the files tab's columns. the name is the only one shown, so it stretches.
+func files_columns() []ui.UIColumn {
+	return []ui.UIColumn{
+		{Title: core.ITEM_FIELD_NAME, Stretch: true, MinWidth: 30},
+		{Title: "ns", Hidden: true},
+	}
 }
 
 // what a test replaces to run strongbox without a network or a person.
@@ -145,15 +183,7 @@ func main_gui(opts gui_opts) *ui.GUIUI {
 	})
 	gui_search_tab := gui.GetTab("search")
 	gui_search_tab.IgnoreMissingParents = true
-	gui_search_tab.SetColumnAttrs([]ui.UIColumn{
-		{Title: "source", Hidden: true},
-		{Title: core.ITEM_FIELD_NAME, MaxWidth: 30},
-		{Title: core.ITEM_FIELD_DESC, MaxWidth: 100},
-		{Title: "tags", MaxWidth: 50},
-		{Title: core.ITEM_FIELD_DATE_UPDATED, Hidden: true},
-		{Title: "downloads"},
-		{Title: "installed"},
-	})
+	gui_search_tab.SetColumnAttrs(search_columns())
 	gui_search_tab.SetSearchFilter(strongbox.CatalogueSearchFilter)
 
 	// --- files tab
@@ -163,10 +193,7 @@ func main_gui(opts gui_opts) *ui.GUIUI {
 	gui.AddTab("files", func(r core.Result) bool {
 		return r.NS == bw.BW_NS_FS_DIR || r.NS == bw.BW_NS_FS_FILE || r.NS == core.NS_LOAD_FAILURE
 	})
-	gui.GetTab("files").SetColumnAttrs([]ui.UIColumn{
-		{Title: core.ITEM_FIELD_NAME},
-		{Title: "ns", Hidden: true},
-	})
+	gui.GetTab("files").SetColumnAttrs(files_columns())
 
 	// the files tab starts with the user's home directory as a browsable root
 	app.AddReplaceResults(bw.MakeDirResult(core.HomePath("")))

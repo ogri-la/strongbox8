@@ -118,6 +118,20 @@ proc tablelist::makeStripes win {
 
 ::bw::tablelist::remove_from_proc_body ::tablelist::collapseSubCmd "\tupdate idletasks\n"
 
+# --- right-sizing a static-width column with a maximum width
+#
+# a column's `-width` set from a header label binding, as right-sizing does, redisplays
+# the column before `adjustColumns` computes its widths. a dynamic-width column with a
+# `-maxwidth` reads its requested width when it is redisplayed, and a column that had a
+# static width until now has none yet, so right-sizing it fails half way: the column is
+# left dynamic with no requested width, every later layout of the table fails on it, and
+# the busy cursor the binding set is never restored. bw's stretch columns are such
+# columns. here the widths are computed first, so the redisplay finds them.
+
+::bw::tablelist::replace_in_proc_body ::tablelist::doColConfig \
+    "\t\tif {\[string match \"tablelist::label*\" \$callerProc\]} {\n\t\t    redisplayCol \$win \$col 0 last\n\t\t} else {\n\t\t    redisplayColWhenIdle \$win \$col\n\t\t}\n\t\tadjustColumns \$win \$col 1\n" \
+    "\t\tadjustColumns \$win \$col 1\n\t\tif {\[string match \"tablelist::label*\" \$callerProc\]} {\n\t\t    redisplayCol \$win \$col 0 last\n\t\t} else {\n\t\t    redisplayColWhenIdle \$win \$col\n\t\t}\n"
+
 # --- column widths do not depend on which rows are shown
 #
 # tablelist sizes a dynamic-width column to its widest viewable cell, so expanding a row

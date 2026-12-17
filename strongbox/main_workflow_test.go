@@ -389,12 +389,15 @@ func workflow_subtests(env *workflow_env) []struct {
 
 			// the imported column preference picks the installed tab's columns
 			col_list := []string{}
-			for _, col := range installed_columns(settings.Preferences.SelectedColumns) {
-				if !col.Hidden {
-					col_list = append(col_list, col.Title)
+			for _, key := range strongbox.InstalledColumnKeys() {
+				if column_option(gui, installed, key, "-hide") == "0" {
+					col_list = append(col_list, key)
 				}
 			}
 			assert.Equal(t, []string{"source", "name", "description", "combined-version", "game-version"}, col_list)
+		}},
+		{"the installed tab's columns fill its width", func(t *testing.T) {
+			installed_tab_fitting(t, gui, strongbox.FindSettings(app).Preferences.SelectedColumns)
 		}},
 		{"the catalogue is downloaded and shown in the search tab", func(t *testing.T) {
 			for _, id := range []string{"catalogue-addon:github/" + fx_everyaddon_gh, "catalogue-addon:wowinterface/" + fx_everyaddon_wi} {

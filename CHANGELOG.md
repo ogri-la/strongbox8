@@ -6,6 +6,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+* gui, table columns fill the available width (bw)
+    - a column is a 'fit' column, as wide as its values, or a 'stretch' column, which takes the blank space
+    - a stretch column has a minimum width, gives up width first and truncates its values
+    - the last visible column stretches when no stretch column is visible
+* strongbox, description stretches on the installed and search tabs, name on the files tab
+
+### Changed
+
+* strongbox, column widths follow the catalogue's data: name 30 characters, tags 20, versions 25 and 30
+
+### Fixed
+
+* gui, a column declared hidden is hidden from the start, and can be shown again (bw)
+* gui, a row's expand control is in the first visible column (bw)
+* gui, right-sizing a column with a fixed width and a maximum width no longer fails and leaves a busy cursor (bw)
+    - a Tcl error no longer leaves a table's busy cursor on
+
 ## 8.0.0-alpha.4 - 2026-11-14
 
 ### Added
