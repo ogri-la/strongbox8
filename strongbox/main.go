@@ -3,6 +3,7 @@ package main
 import (
 	"bw/bw"
 	"bw/core"
+	"bw/http_utils"
 	"bw/ui"
 	"flag"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	strongbox "strongbox/src"
 
 	"sync"
+	"time"
 
 	"log/slog"
 
@@ -136,8 +138,14 @@ func main_gui(opts gui_opts) *ui.GUIUI {
 	})
 
 	app := core.Start() // start boardwalk
+	// the token is read here, once, and sent only to GitHub's API by the HTTP transport
+	strongbox.RegisterGithubToken(app, os.Getenv)
 	if opts.transport != nil {
-		app.HTTPClient.Transport = opts.transport
+		app.SetNetwork(opts.transport) // keeps redirects and the egress policy
+		// fixtures change between steps, and a cached response would hide the change
+		if caching, ok := app.HTTPClient.Transport.(*http_utils.FileCachingRequest); ok {
+			caching.MaxAge = time.Nanosecond
+		}
 	}
 	// defer app.Stop() // don't do this. `main_gui` is called during testing
 

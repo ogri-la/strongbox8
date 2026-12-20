@@ -67,7 +67,7 @@ func TestCheckAddon(t *testing.T) {
 			"name": "Addon1-1.0.0-retail.zip",
 			"state": "uploaded",
 			"content_type": "application/zip",
-			"browser_download_url": "https://example.com/Addon1-1.0.0-retail.zip"
+			"browser_download_url": "https://github.com/a/b/releases/download/1.0.0/Addon1-1.0.0-retail.zip"
 		}]
 	}]`
 	app.Downloader = core.MakeDummyDownloader(&http_utils.ResponseWrapper{

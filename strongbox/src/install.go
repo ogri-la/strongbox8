@@ -2,8 +2,10 @@ package strongbox
 
 import (
 	"bw/core"
+	"bw/http_utils"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -87,9 +89,10 @@ func installed_nfo_files(installed []Addon) map[string]NFOFile {
 
 // returns what installing `target` from the zip described by `report` into an addons dir
 // holding `installed` will do, or an error explaining why it is refused.
-// refused: an invalid zip, or a zip whose directories belong to an ignored or pinned
-// addon, unless `opts` allows it. updating a pinned addon to its pinned version is
-// allowed and keeps the pin.
+// refused: an invalid zip, a zip whose directories hold an nfo file that cannot be read,
+// nfo data that could not be written, such as an over-long version, or a zip whose
+// directories belong to an ignored or pinned addon, unless `opts` allows it. updating a
+// pinned addon to its pinned version is allowed and keeps the pin.
 // uninstalled first: the previous version of `target`, so directories it no longer
 // ships are removed, and every other non-ignored addon all of whose directories the zip
 // replaces, which would otherwise become a shared directory for nothing.
@@ -113,6 +116,14 @@ func plan_install(installed []Addon, target Addon, report ZipReport, opts Instal
 		dirs := addon_dir_names(a)
 		overlaps := dirs.Intersect(top).Cardinality() > 0
 		is_previous := target_group != "" && addon_group_id(a) == target_group
+
+		if overlaps {
+			for _, ia := range a.InstalledAddonGroup {
+				if ia.NFOInvalid != "" && top.Contains(ia.DirName) {
+					return InstallPlan{}, fmt.Errorf("refusing to install addon that will overwrite an addon whose nfo file is invalid: %s", ia.NFOInvalid)
+				}
+			}
+		}
 
 		if overlaps && a.IsIgnored {
 			if !opts.OverwriteIgnored {
@@ -163,6 +174,9 @@ func plan_install(installed []Addon, target Addon, report ZipReport, opts Instal
 		}
 		base.IgnoreFlag = nil
 		f, msg := nfo_file_add(base, nfo, dir)
+		if _, err := marshal_nfo_file(f); err != nil {
+			return InstallPlan{}, fmt.Errorf("nfo data for %s is invalid: %w", dir, err)
+		}
 		if msg != "" {
 			plan.Messages = append(plan.Messages, msg)
 		}
@@ -205,8 +219,71 @@ func execute_install(addons_dir AddonsDir, plan InstallPlan, zipfile PathToFile)
 	return nil
 }
 
+// returns the names of the directories `execute_install` removes for `plan`. a directory
+// shared with another addon keeps its other nfo entries and is not removed.
+func removed_dirs(plan InstallPlan) mapset.Set[string] {
+	removed := mapset.NewSet[string]()
+	for _, a := range plan.Uninstall {
+		for _, ia := range a.InstalledAddonGroup {
+			if !ia.NFOFile.IsMutualDependency() {
+				removed.Add(ia.DirName)
+			}
+		}
+	}
+	return removed
+}
+
+// returns why each path the zip described by `report` writes cannot be written in the
+// addons dir `path`, sorted: an existing symbolic link or other non-regular file anywhere
+// on the path, or a file where a directory is needed.
+// paths beneath a top-level directory in `removed` are not checked, as the directory is
+// removed before extraction. the directory itself is.
+// checked before anything is removed, so an install that extraction would refuse changes
+// nothing.
+func blocked_paths(path PathToDir, report ZipReport, removed mapset.Set[string]) []string {
+	type check_key struct {
+		rel      string
+		want_dir bool
+	}
+	checked := mapset.NewSet[check_key]()
+	blocked := mapset.NewSet[string]()
+	check := func(rel string, want_dir bool) {
+		if !checked.Add(check_key{rel, want_dir}) {
+			return
+		}
+		info, err := os.Lstat(filepath.Join(path, filepath.FromSlash(rel)))
+		if err != nil {
+			return
+		}
+		switch {
+		case info.Mode()&fs.ModeSymlink != 0:
+			blocked.Add(rel + " is a symbolic link")
+		case want_dir && info.Mode().Type() != fs.ModeDir: // a Windows junction is irregular, not a link
+			blocked.Add(rel + " is not a directory")
+		case !want_dir && !info.Mode().IsRegular():
+			blocked.Add(rel + " is not a regular file")
+		}
+	}
+	for _, name := range report.Contents {
+		is_dir := strings.HasSuffix(name, "/")
+		segment_list := strings.Split(strings.TrimSuffix(name, "/"), "/")
+		for i := range segment_list {
+			if i > 0 && removed.Contains(segment_list[0]) {
+				break
+			}
+			last := i == len(segment_list)-1
+			check(strings.Join(segment_list[:i+1], "/"), !last || is_dir)
+		}
+	}
+	out := blocked.ToSlice()
+	slices.Sort(out)
+	return out
+}
+
 // installs `zipfile` into `addons_dir` for `target`, under the addons dir's lock.
-// refuses, changing nothing, anything `plan_install` refuses.
+// refuses, changing nothing, anything `plan_install` refuses, and a zip that would write
+// through a symbolic link or over something that is not a regular file, see
+// `blocked_paths`.
 func install_zip(addons_dir AddonsDir, target Addon, zipfile PathToFile, opts InstallOpts) error {
 	unlock := lock_addons_dir(addons_dir.Path)
 	defer unlock()
@@ -223,6 +300,9 @@ func install_zip(addons_dir AddonsDir, target Addon, zipfile PathToFile, opts In
 	if err != nil {
 		return fmt.Errorf("refusing to install: %w", err)
 	}
+	if blocked := blocked_paths(addons_dir.Path, report, removed_dirs(plan)); len(blocked) > 0 {
+		return fmt.Errorf("refusing to install: %s", first_three(blocked))
+	}
 	return execute_install(addons_dir, plan, zipfile)
 }
 
@@ -235,13 +315,18 @@ func downloaded_addon_fname(name string, version string) string {
 }
 
 // downloads the update chosen for `a` into `addons_dir`, returning where it was saved.
-// returns an error when `a` has no update or the download fails.
+// returns an error when `a` has no update or the download fails, including a download
+// larger than `MAX_ZIP_BYTES`.
 func download_addon_update(app *core.App, addons_dir AddonsDir, a Addon) (PathToFile, error) {
 	if a.SourceUpdate == nil {
 		return "", fmt.Errorf("%s has no update to download", a.Label)
 	}
 	output_path := filepath.Join(addons_dir.Path, downloaded_addon_fname(a.Name, a.SourceUpdate.Version))
-	if err := app.DownloadFile(a.SourceUpdate.DownloadURL, output_path); err != nil {
+	err := app.DownloadFile(a.SourceUpdate.DownloadURL, output_path, MAX_ZIP_BYTES)
+	if errors.Is(err, http_utils.ErrTooLarge) {
+		return "", fmt.Errorf("%s is larger than the %s strongbox allows: %w", a.Label, http_utils.FormatSize(MAX_ZIP_BYTES), err)
+	}
+	if err != nil {
 		return "", fmt.Errorf("failed to download %s: %w", a.Label, err)
 	}
 	return output_path, nil
@@ -263,7 +348,8 @@ func check_downloaded_zip(zipfile PathToFile) error {
 }
 
 // downloads the update chosen for `target` and installs it into `addons_dir`, then
-// prunes downloaded zips. a download that is not a valid addon zip is deleted.
+// prunes downloaded zips. a download that is not a valid addon zip, or whose install is
+// refused, is deleted.
 func download_and_install(app *core.App, addons_dir AddonsDir, target Addon, opts InstallOpts) error {
 	zipfile, err := download_addon_update(app, addons_dir, target)
 	if err != nil {
@@ -273,6 +359,7 @@ func download_and_install(app *core.App, addons_dir AddonsDir, target Addon, opt
 		return err
 	}
 	if err := install_zip(addons_dir, target, zipfile, opts); err != nil {
+		os.Remove(zipfile)
 		return err
 	}
 	prune_zip_files(addons_dir, target.Name, FindSettings(app).Preferences.AddonZipsToKeep)

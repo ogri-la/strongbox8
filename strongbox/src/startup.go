@@ -114,6 +114,7 @@ func Start(app *core.App) error {
 	set_paths(app, paths, GenerateV7Paths(os.Getenv, home))
 
 	http_utils.SetUserAgent("strongbox", VERSION, PROJECT_URL)
+	app.AllowHosts(AllowedHosts()...)
 	config := map[string]string{
 		"app.name":    "strongbox",
 		"app.version": VERSION,

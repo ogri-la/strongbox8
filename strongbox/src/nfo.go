@@ -9,8 +9,11 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
+
+	mapset "github.com/deckarep/golang-set/v2"
 )
 
 // --- NFO
@@ -33,6 +36,10 @@ type NFO struct {
 	SourceMapList        []SourceMap `json:"source-map-list,omitempty"`
 	Ignored              *bool       `json:"ignore?,omitempty"` // null means the user hasn't explicitly ignored or explicitly un-ignored it
 	PinnedVersion        string      `json:"pinned-version,omitempty"`
+
+	// read from a legacy-host object, naming a host that no longer exists. only its
+	// grouping data and flags are used, and it is written as a grouping-only object.
+	Legacy bool `json:"-"`
 }
 
 func NewNFO() NFO {
@@ -121,17 +128,162 @@ func version_controlled(addon_dir PathToAddon) bool {
 var ErrNFODNE = errors.New("nfo data file does not exist")
 var ErrNFOInvalid = errors.New("nfo data is invalid")
 
-// returns an error when `nfo`, read from disk, cannot describe an addon.
-// reading is more forgiving than writing: an addon installed long ago from a host that
-// has since gone, such as curseforge, still groups its directories and keeps its flags.
-func valid_nfo_for_read(nfo NFO) error {
-	if strings.TrimSpace(nfo.GroupID) == "" {
+// a strongbox 7 source ID on a host that no longer exists: an integer.
+var legacy_source_id_regex = regexp.MustCompile(`^-?[0-9]{1,10}$`)
+
+// returns nil when `sm` names a supported host with a valid source ID, or a host that no
+// longer exists with an integer source ID.
+func valid_source_map(sm SourceMap) error {
+	if DISABLED_HOSTS.Contains(sm.Source) {
+		if !legacy_source_id_regex.MatchString(string(sm.SourceID)) {
+			return fmt.Errorf("%w: %s source ID %q", ErrInvalidInput, sm.Source, sm.SourceID)
+		}
+		return nil
+	}
+	return valid_source_id(sm.Source, string(sm.SourceID))
+}
+
+// returns nil when the values of `nfo` meet the rules for nfo data, read or written:
+// lengths, no control characters, known game tracks and source ID grammars.
+// the shape, which keys are set, is checked by the schemas in `specs.go`.
+func nfo_field_errors(nfo NFO) error {
+	if nfo.GroupID == "" {
 		return errors.New("no group ID")
+	}
+	text_rules := []struct {
+		key string
+		val string
+		max int
+	}{
+		{"group-id", nfo.GroupID, 1024},
+		{"name", nfo.Name, 128},
+		{"installed-version", nfo.InstalledVersion, 128},
+		{"pinned-version", nfo.PinnedVersion, 128},
+	}
+	for _, rule := range text_rules {
+		if err := valid_text(rule.val, rule.max, false); err != nil {
+			return fmt.Errorf("%s: %w", rule.key, err)
+		}
 	}
 	if nfo.InstalledGameTrackID != "" && !ALL_GAME_TRACKS.Contains(nfo.InstalledGameTrackID) {
 		return fmt.Errorf("unknown installed game track: %s", nfo.InstalledGameTrackID)
 	}
+	if nfo.Source != "" {
+		if err := valid_source_map(SourceMap{Source: nfo.Source, SourceID: nfo.SourceID}); err != nil {
+			return err
+		}
+	}
+	for _, sm := range nfo.SourceMapList {
+		if err := valid_source_map(sm); err != nil {
+			return fmt.Errorf("source-map-list: %w", err)
+		}
+	}
 	return nil
+}
+
+// returns `nfo` without source map entries for hosts that no longer exist.
+func nfo_without_legacy_source_maps(nfo NFO) NFO {
+	nfo.SourceMapList = slices.DeleteFunc(slices.Clone(nfo.SourceMapList), func(sm SourceMap) bool {
+		return DISABLED_HOSTS.Contains(sm.Source)
+	})
+	return nfo
+}
+
+// the keys an nfo object and a source map may have, as strongbox writes them.
+var (
+	nfo_key_set        = mapset.NewSet("installed-version", "name", "group-id", "primary?", "source", "installed-game-track", "source-id", "source-map-list", "ignore?", "pinned-version")
+	source_map_key_set = mapset.NewSet("source", "source-id")
+)
+
+// returns an error when `raw` is not a JSON object, or has a key that is not in
+// `allowed`, or has a key twice. keys are compared exactly: `encoding/json` alone would
+// accept "Source" for "source" and keep the last of two "source" keys.
+func check_object_keys(raw []byte, allowed mapset.Set[string]) error {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	tok, err := decoder.Token()
+	if err != nil {
+		return err
+	}
+	if delim, ok := tok.(json.Delim); !ok || delim != '{' {
+		return errors.New("not an object")
+	}
+	seen := map[string]bool{}
+	for decoder.More() {
+		tok, err := decoder.Token()
+		if err != nil {
+			return err
+		}
+		key, _ := tok.(string)
+		switch {
+		case !allowed.Contains(key):
+			return fmt.Errorf("unknown key %q", key)
+		case seen[key]:
+			return fmt.Errorf("key %q appears twice", key)
+		}
+		seen[key] = true
+		var skip json.RawMessage
+		if err := decoder.Decode(&skip); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// returns an error when the nfo object `raw`, or a source map in it, has a key that is not
+// in its shape or has a key twice.
+func check_nfo_keys(raw []byte) error {
+	if err := check_object_keys(raw, nfo_key_set); err != nil {
+		return err
+	}
+	fields := struct {
+		SourceMapList []json.RawMessage `json:"source-map-list"`
+	}{}
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return err
+	}
+	for _, sm := range fields.SourceMapList {
+		if err := check_object_keys(sm, source_map_key_set); err != nil {
+			return fmt.Errorf("source-map-list: %w", err)
+		}
+	}
+	return nil
+}
+
+// returns the nfo object in `raw`, or an error when it has a key no nfo shape has, or
+// matches none of the nfo shapes: full, grouping-only or legacy-host.
+// the values are checked with the rules used to write nfo data.
+func parse_nfo_object(raw []byte) (NFO, error) {
+	if err := check_nfo_keys(raw); err != nil {
+		return NFO{}, err
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	nfo := NFO{}
+	if err := decoder.Decode(&nfo); err != nil {
+		return NFO{}, err
+	}
+	if err := nfo_field_errors(nfo); err != nil {
+		return NFO{}, err
+	}
+	// strongbox 7 could install under a compound game track, preferring its first
+	switch nfo.InstalledGameTrackID {
+	case GAMETRACK_RETAIL_CLASSIC:
+		nfo.InstalledGameTrackID = GAMETRACK_RETAIL
+	case GAMETRACK_CLASSIC_RETAIL:
+		nfo.InstalledGameTrackID = GAMETRACK_CLASSIC
+	}
+	if DISABLED_HOSTS.Contains(nfo.Source) {
+		if issues := _nfo_legacy_schema.Validate(&nfo); issues != nil {
+			return NFO{}, fmt.Errorf("not a legacy-host nfo object: %s", format_zog_issues(issues))
+		}
+		nfo.Legacy = true
+		return nfo_without_legacy_source_maps(nfo), nil
+	}
+	nfo = nfo_with_source_map_list(nfo_without_legacy_source_maps(nfo))
+	if issues := nfo.Valid(); issues != nil {
+		return NFO{}, errors.New(format_zog_issues(issues))
+	}
+	return nfo, nil
 }
 
 // returns `nfo` with a source map list, built from its source, when it has none.
@@ -153,18 +305,20 @@ func parse_nfo_file(b []byte) (NFOFile, error) {
 	}
 
 	if len(b) > 0 && b[0] == '[' {
-		nfo_list := []NFO{}
-		if err := json.Unmarshal(b, &nfo_list); err != nil {
+		raw_list := []json.RawMessage{}
+		if err := json.Unmarshal(b, &raw_list); err != nil {
 			return invalid(err.Error())
 		}
-		if len(nfo_list) == 0 {
+		if len(raw_list) == 0 {
 			return invalid("empty list")
 		}
-		for i, nfo := range nfo_list {
-			if err := valid_nfo_for_read(nfo); err != nil {
+		nfo_list := []NFO{}
+		for i, raw := range raw_list {
+			nfo, err := parse_nfo_object(raw)
+			if err != nil {
 				return invalid(fmt.Sprintf("entry %d: %s", i+1, err))
 			}
-			nfo_list[i] = nfo_with_source_map_list(nfo)
+			nfo_list = append(nfo_list, nfo)
 		}
 		return NFOFile{Stack: nfo_list}, nil
 	}
@@ -176,21 +330,21 @@ func parse_nfo_file(b []byte) (NFOFile, error) {
 
 	// an ignore-only file
 	if raw, present := key_map["ignore?"]; present && len(key_map) == 1 {
+		if err := check_object_keys(b, mapset.NewSet("ignore?")); err != nil {
+			return invalid(err.Error())
+		}
 		flag := false
-		if err := json.Unmarshal(raw, &flag); err != nil {
+		if err := json.Unmarshal(raw, &flag); err != nil || string(bytes.TrimSpace(raw)) == "null" {
 			return invalid("'ignore?' is not a boolean")
 		}
 		return NFOFile{IgnoreFlag: &flag}, nil
 	}
 
-	nfo := NFO{}
-	if err := json.Unmarshal(b, &nfo); err != nil {
+	nfo, err := parse_nfo_object(b)
+	if err != nil {
 		return invalid(err.Error())
 	}
-	if err := valid_nfo_for_read(nfo); err != nil {
-		return invalid(err.Error())
-	}
-	return NFOFile{Stack: []NFO{nfo_with_source_map_list(nfo)}}, nil
+	return NFOFile{Stack: []NFO{nfo}}, nil
 }
 
 // reads the nfo file in the given `addon_dir`.
@@ -219,8 +373,18 @@ func read_nfo_file(addon_dir PathToAddon) (NFOFile, error) {
 	return f, nil
 }
 
+// returns `nfo` as a grouping-only object when it is a legacy-host object, keeping its
+// group ID and flags. strongbox never writes a legacy-host object.
+func nfo_migrate_legacy(nfo NFO) NFO {
+	if !nfo.Legacy {
+		return nfo
+	}
+	return NFO{GroupID: nfo.GroupID, Primary: nfo.Primary, Ignored: nfo.Ignored, PinnedVersion: nfo.PinnedVersion}
+}
+
 // returns the bytes to write for the nfo file `f`: a single object for one owner, an array
 // for several, an object holding only `ignore?` for an ignore-only file.
+// legacy-host objects are written as grouping-only objects.
 // returns an error when any nfo is invalid, or `f` is empty.
 func marshal_nfo_file(f NFOFile) ([]byte, error) {
 	if f.IsEmpty() {
@@ -228,6 +392,10 @@ func marshal_nfo_file(f NFOFile) ([]byte, error) {
 	}
 	if len(f.Stack) == 0 {
 		return json.Marshal(map[string]bool{"ignore?": *f.IgnoreFlag})
+	}
+	f.Stack = slices.Clone(f.Stack)
+	for i, nfo := range f.Stack {
+		f.Stack[i] = nfo_migrate_legacy(nfo)
 	}
 	for _, nfo := range f.Stack {
 		if issues := nfo.Valid(); issues != nil {

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -350,11 +351,73 @@ func missing_catalogue_field(req catalogue_addon_required) string {
 	return ""
 }
 
+// the most tags a catalogue entry may have.
+const CATALOGUE_TAG_MAX = 32
+
+// returns nil when the fields of the catalogue entry `ca` meet the catalogue's rules,
+// otherwise an error naming the first field that fails. see the `strongbox/catalogue` spec.
+// the entry's URL must be a URL from input on its source's web host naming the same addon
+// as its source ID.
+func catalogue_entry_error(ca CatalogueAddon) error {
+	field := func(name string, err error) error {
+		return fmt.Errorf("%s: %w", name, err)
+	}
+	if !SUPPORTED_HOSTS.Contains(ca.Source) {
+		return field("source", fmt.Errorf("%w: unsupported source %q", ErrInvalidInput, ca.Source))
+	}
+	if err := valid_source_id(ca.Source, string(ca.SourceID)); err != nil {
+		return field("source-id", err)
+	}
+	if utf8.RuneCountInString(ca.URL) > 255 {
+		return field("url", fmt.Errorf("%w: longer than 255 characters", ErrInvalidInput))
+	}
+	host, _ := addon_source(ca.Source)
+	url_source_id, ok := host.ParseURL(ca.URL)
+	if !ok || !strings.EqualFold(url_source_id, string(ca.SourceID)) {
+		return field("url", fmt.Errorf("%w: %q does not name %s %s", ErrInvalidInput, ca.URL, ca.Source, ca.SourceID))
+	}
+	if err := valid_slug(ca.Name, 128); err != nil {
+		return field("name", err)
+	}
+	if ca.Label == "" {
+		return field("label", fmt.Errorf("%w: empty", ErrInvalidInput))
+	}
+	if err := valid_text(ca.Label, 128, false); err != nil {
+		return field("label", err)
+	}
+	if err := valid_text(ca.Description, math.MaxInt, true); err != nil {
+		return field("description", err)
+	}
+	if len(ca.TagList) > CATALOGUE_TAG_MAX {
+		return field("tag-list", fmt.Errorf("%w: more than %d tags", ErrInvalidInput, CATALOGUE_TAG_MAX))
+	}
+	for _, tag := range ca.TagList {
+		if tag == "" {
+			return field("tag-list", fmt.Errorf("%w: empty tag", ErrInvalidInput))
+		}
+		if err := valid_text(tag, 64, false); err != nil {
+			return field("tag-list", err)
+		}
+	}
+	return nil
+}
+
+// returns `ca`, built from a host's response, when it meets the catalogue's rules,
+// otherwise an error wrapping `ErrInvalidInput`. the user catalogue stores such entries,
+// and reads them back with the same rules.
+func checked_catalogue_addon(ca CatalogueAddon) (CatalogueAddon, error) {
+	if err := catalogue_entry_error(ca); err != nil {
+		return CatalogueAddon{}, fmt.Errorf("%s %s: %w", ca.Source, ca.SourceID, err)
+	}
+	return ca, nil
+}
+
 // returns the catalogue in the file contents `b`, tagged with `cat_loc`.
 // the catalogue must be a v2 catalogue whose total matches its entries, otherwise an
-// error is returned. a bad entry is discarded, with an issue, leaving the rest. entries
-// from hosts that no longer exist are discarded, unknown game tracks are removed from an
-// entry, and descriptions are truncated.
+// error is returned. a bad entry, including one failing `catalogue_entry_error`, is
+// discarded with an issue, leaving the rest. entries from hosts that no longer exist are
+// discarded, unknown game tracks are removed from an entry, descriptions are truncated
+// and URLs lose their query and fragment.
 // the fields the strongbox catalogue builder may omit (`description`, `created-date`,
 // `download-count`, `tag-list`) are optional.
 // clj: `catalogue.clj/read-catalogue`, `validate`
@@ -384,23 +447,31 @@ func parse_catalogue(b []byte, cat_loc CatalogueLocation) (Catalogue, []Issue, e
 	for i, entry := range raw.AddonSummaryList {
 		req := catalogue_addon_required{}
 		if err := json.Unmarshal(entry, &req); err != nil {
-			issue_list = append(issue_list, debug_issue("discarding catalogue entry %d, it is not an object", i+1))
+			issue_list = append(issue_list, discard_issue("discarding catalogue entry %d, it is not an object", i+1))
 			continue
 		}
 		if field := missing_catalogue_field(req); field != "" {
-			issue_list = append(issue_list, debug_issue("discarding catalogue entry %d, it has no '%s'", i+1, field))
+			issue_list = append(issue_list, discard_issue("discarding catalogue entry %d, it has no '%s'", i+1, field))
 			continue
 		}
 		ca := CatalogueAddon{}
 		if err := json.Unmarshal(entry, &ca); err != nil {
-			issue_list = append(issue_list, debug_issue("discarding catalogue entry %d: %s", i+1, err))
+			issue_list = append(issue_list, discard_issue("discarding catalogue entry %d: %s", i+1, err))
 			continue
 		}
 		if DISABLED_HOSTS.Contains(ca.Source) {
+			issue_list = append(issue_list, discard_issue("discarding catalogue entry %d, %s: %s no longer exists", i+1, ca.Key(), ca.Source))
 			continue
 		}
+		if err := catalogue_entry_error(ca); err != nil {
+			issue_list = append(issue_list, discard_issue("discarding catalogue entry %d, %s: %s", i+1, ca.Key(), err))
+			continue
+		}
+		if u, err := parse_input_url(ca.URL); err == nil {
+			ca.URL = u.String()
+		}
 		if seen[ca.Key()] {
-			issue_list = append(issue_list, debug_issue("discarding duplicate catalogue entry: %s", ca.Key()))
+			issue_list = append(issue_list, discard_issue("discarding duplicate catalogue entry: %s", ca.Key()))
 			continue
 		}
 		seen[ca.Key()] = true
@@ -529,7 +600,7 @@ func download_catalogue(app *core.App, cat_loc CatalogueLocation, local_path Pat
 		return err
 	}
 	slog.Info("downloading catalogue", "catalogue", cat_loc.Name)
-	err := app.DownloadFile(cat_loc.Source, local_path)
+	err := app.DownloadFile(cat_loc.Source, local_path, MAX_CATALOGUE_BYTES)
 	if err != nil {
 		slog.Warn("failed to download catalogue", "catalogue", cat_loc.Name, "url", cat_loc.Source, "error", err)
 		return err
@@ -697,29 +768,48 @@ func SwitchCatalogue(app *core.App, name string) error {
 const USER_CATALOGUE_MAX_AGE = 28 * 24 * time.Hour
 
 // returns the user catalogue at `path`, or an empty one when it is missing.
-// an unreadable user catalogue is logged at WARN and read as empty. it is preserved
-// before anything is written over it, see `write_user_catalogue`.
+// an unreadable user catalogue is logged at WARN and read as empty. an entry discarded
+// from it is logged at WARN, the user chose it. either way the file is preserved before
+// anything is written over it, see `write_user_catalogue`.
 // clj: `core.clj/get-user-catalogue`
 func read_user_catalogue(path PathToFile) Catalogue {
 	empty := Catalogue{Spec: CatalogueSpec{Version: CATALOGUE_VERSION}, AddonSummaryList: []CatalogueAddon{}}
 	if path == "" || !core.FileExists(path) {
 		return empty
 	}
-	cat, err := read_catalogue_file(CatalogueLocation{Name: "user", Label: "User catalogue"}, path)
+	b, err := os.ReadFile(path)
+	if err != nil {
+		slog.Warn("user catalogue cannot be read", "user-catalogue", path, "error", err)
+		return empty
+	}
+	cat, issue_list, err := parse_catalogue(b, CatalogueLocation{Name: "user", Label: "User catalogue"})
 	if err != nil {
 		slog.Warn("user catalogue cannot be read, it will be preserved when next changed", "user-catalogue", path, "error", err)
 		return empty
 	}
+	for i, issue := range issue_list {
+		if issue.Discarded {
+			issue_list[i].Level = slog.LevelWarn
+			issue_list[i].Message += ". the user catalogue will be preserved when next changed"
+		}
+	}
+	log_issues(issue_list, path)
 	return cat
 }
 
+// returns `true` when `issue_list` discarded part of its input.
+func discarded(issue_list []Issue) bool {
+	return slices.ContainsFunc(issue_list, func(i Issue) bool { return i.Discarded })
+}
+
 // writes `cat` to `path` as the user catalogue, dated `now`, atomically.
-// an existing file that cannot be read is first copied aside so it is never lost.
+// an existing file that cannot be read, or that had entries discarded when read, is first
+// copied aside so it is never lost.
 // clj: `core.clj/write-user-catalogue!`
 func write_user_catalogue(path PathToFile, cat Catalogue, now time.Time) error {
 	if core.FileExists(path) {
 		if b, err := os.ReadFile(path); err == nil {
-			if _, _, perr := parse_catalogue(b, CatalogueLocation{}); perr != nil {
+			if _, issue_list, perr := parse_catalogue(b, CatalogueLocation{}); perr != nil || discarded(issue_list) {
 				copy_path := invalid_copy_path(path, now)
 				if werr := os.WriteFile(copy_path, b, 0o600); werr != nil {
 					return fmt.Errorf("refusing to overwrite unreadable user catalogue that could not be preserved: %w", werr)

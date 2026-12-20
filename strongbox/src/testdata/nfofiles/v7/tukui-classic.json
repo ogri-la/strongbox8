@@ -1,0 +1,15 @@
+{
+  "installed-version": "1.37",
+  "name": "elvui",
+  "group-id": "https://www.tukui.org/classic-addons.php?id=2",
+  "primary?": true,
+  "source": "tukui-classic",
+  "source-id": 2,
+  "installed-game-track": "classic",
+  "source-map-list": [
+    {
+      "source": "tukui-classic",
+      "source-id": 2
+    }
+  ]
+}

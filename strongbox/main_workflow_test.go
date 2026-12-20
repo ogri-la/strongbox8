@@ -17,6 +17,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/visualfc/atk/tk"
 )
 
 // fixtures for driving strongbox through its GUI the way a user does, with every HTTP
@@ -337,6 +338,19 @@ type workflow_env struct {
 	zip_file      string // an addon zip on disk, for installing from a file
 }
 
+// `.toc` notes that set the Tcl variable `::pwned` when placed in a script unescaped, with a Latin-1 byte.
+const fx_hostile_notes = "x}} ; set ::pwned 1 ;# caf\xe9"
+
+// reports whether the Tcl variable `::pwned` exists.
+func pwned(gui *ui.GUIUI) bool {
+	var exists bool
+	gui.TkSync(func() {
+		// unsafe: the script is a constant.
+		exists, _ = tk.MainInterp().UnsafeEvalAsBool("info exists ::pwned")
+	})
+	return exists
+}
+
 // the subtests driving strongbox through a user's workflow. each depends on the ones
 // before it and they run in order.
 func workflow_subtests(env *workflow_env) []struct {
@@ -395,6 +409,14 @@ func workflow_subtests(env *workflow_env) []struct {
 				}
 			}
 			assert.Equal(t, []string{"source", "name", "description", "combined-version", "game-version"}, col_list)
+		}},
+		{"text from a .toc file is shown and never evaluated", func(t *testing.T) {
+			id := "addon:" + env.v7_addons_dir + "#dir:Hostile"
+			require.True(t, has_row(gui, installed, id))
+			var actual string
+			gui.TkSync(func() { actual = gui.GetTab(installed).RowCell(id, core.ITEM_FIELD_DESC) })
+			assert.Equal(t, "x}} ; set ::pwned 1 ;# caf\uFFFD", actual)
+			assert.False(t, pwned(gui))
 		}},
 		{"the installed tab's columns fill its width", func(t *testing.T) {
 			installed_tab_fitting(t, gui, strongbox.FindSettings(app).Preferences.SelectedColumns)
@@ -595,6 +617,10 @@ func workflow_fixtures(t *testing.T, tmpdir string) *workflow_env {
 	}
 	require.NoError(t, os.WriteFile(env.v7_cfg_file, env.v7_cfg, 0644))
 	require.NoError(t, os.WriteFile(env.zip_file, fx_addon_zip(t, "LocalAddon", "0.1.0"), 0644))
+	// an addon whose notes would run a Tcl command if placed in a script unescaped, and are not valid UTF-8
+	require.NoError(t, os.MkdirAll(filepath.Join(env.v7_addons_dir, "Hostile"), 0755))
+	hostile_toc := "## Interface: 110200\n## Title: Hostile\n## Version: 1.0\n## Notes: " + fx_hostile_notes + "\n"
+	require.NoError(t, os.WriteFile(filepath.Join(env.v7_addons_dir, "Hostile", "Hostile.toc"), []byte(hostile_toc), 0644))
 	// two addons strongbox did not install, in strongbox 7's addons dir
 	for _, dir := range []string{"OldOne", "OldTwo"} {
 		require.NoError(t, os.MkdirAll(filepath.Join(env.v7_addons_dir, dir), 0755))

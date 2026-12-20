@@ -113,14 +113,14 @@ func Test_to_sul(t *testing.T) {
 	al := []GithubReleaseAsset{
 		{
 			Name:               "Addon-v1.2.3.zip",
-			BrowserDownloadURL: "https://example.org/foo/bar.zip",
+			BrowserDownloadURL: "https://github.com/foo/bar/releases/download/1.0/bar.zip",
 		},
 	}
 	expected := []SourceUpdate{
 		{
 			AssetName:      "Addon-v1.2.3.zip",
 			Version:        "Addon-v1.2.3",
-			DownloadURL:    "https://example.org/foo/bar.zip",
+			DownloadURL:    "https://github.com/foo/bar/releases/download/1.0/bar.zip",
 			PublishedDate:  dummy_dt,
 			GameTrackIDSet: mapset.NewSet[GameTrackID](),
 		},
@@ -135,14 +135,14 @@ func Test_classify1__unclassified(t *testing.T) {
 	su := SourceUpdate{
 		AssetName:      "Addon-v1.2.3.zip",
 		Version:        "Addon-v1.2.3",
-		DownloadURL:    "https://example.org/foo/bar.zip",
+		DownloadURL:    "https://github.com/foo/bar/releases/download/1.0/bar.zip",
 		PublishedDate:  dummy_dt,
 		GameTrackIDSet: mapset.NewSet[GameTrackID](),
 	}
 	expected := SourceUpdate{
 		AssetName:      "Addon-v1.2.3.zip",
 		Version:        "Addon-v1.2.3",
-		DownloadURL:    "https://example.org/foo/bar.zip",
+		DownloadURL:    "https://github.com/foo/bar/releases/download/1.0/bar.zip",
 		PublishedDate:  dummy_dt,
 		GameTrackIDSet: mapset.NewSet[GameTrackID](),
 	}
@@ -157,14 +157,14 @@ func Test_classify1__game_track_from_asset(t *testing.T) {
 	su := SourceUpdate{
 		AssetName:      "Addon-v1.2.3--classic.zip",
 		Version:        "Addon-v1.2.3",
-		DownloadURL:    "https://example.org/foo/bar.zip",
+		DownloadURL:    "https://github.com/foo/bar/releases/download/1.0/bar.zip",
 		PublishedDate:  dummy_dt,
 		GameTrackIDSet: mapset.NewSet[GameTrackID](),
 	}
 	expected := SourceUpdate{
 		AssetName:      "Addon-v1.2.3--classic.zip",
 		Version:        "Addon-v1.2.3",
-		DownloadURL:    "https://example.org/foo/bar.zip",
+		DownloadURL:    "https://github.com/foo/bar/releases/download/1.0/bar.zip",
 		PublishedDate:  dummy_dt,
 		GameTrackIDSet: mapset.NewSet(GAMETRACK_CLASSIC),
 	}
@@ -179,14 +179,14 @@ func Test_classify1__game_track_from_pubdate(t *testing.T) {
 	su := SourceUpdate{
 		AssetName:      "Addon-v1.2.3.zip",
 		Version:        "Addon-v1.2.3",
-		DownloadURL:    "https://example.org/foo/bar.zip",
+		DownloadURL:    "https://github.com/foo/bar/releases/download/1.0/bar.zip",
 		PublishedDate:  dummy_dt_pre_classic,
 		GameTrackIDSet: mapset.NewSet[GameTrackID](),
 	}
 	expected := SourceUpdate{
 		AssetName:      "Addon-v1.2.3.zip",
 		Version:        "Addon-v1.2.3",
-		DownloadURL:    "https://example.org/foo/bar.zip",
+		DownloadURL:    "https://github.com/foo/bar/releases/download/1.0/bar.zip",
 		PublishedDate:  dummy_dt_pre_classic,
 		GameTrackIDSet: mapset.NewSet(GAMETRACK_RETAIL),
 	}
@@ -201,14 +201,14 @@ func Test_classify1__game_track_from_release(t *testing.T) {
 	su := SourceUpdate{
 		AssetName:      "Addon-v1.2.3.zip",
 		Version:        "Addon-v1.2.3",
-		DownloadURL:    "https://example.org/foo/bar.zip",
+		DownloadURL:    "https://github.com/foo/bar/releases/download/1.0/bar.zip",
 		PublishedDate:  dummy_dt,
 		GameTrackIDSet: mapset.NewSet[GameTrackID](),
 	}
 	expected := SourceUpdate{
 		AssetName:      "Addon-v1.2.3.zip",
 		Version:        "Addon-v1.2.3",
-		DownloadURL:    "https://example.org/foo/bar.zip",
+		DownloadURL:    "https://github.com/foo/bar/releases/download/1.0/bar.zip",
 		PublishedDate:  dummy_dt,
 		GameTrackIDSet: mapset.NewSet(GAMETRACK_CLASSIC),
 	}
@@ -542,7 +542,7 @@ func Test_classify3__partly_recognised_flavors(t *testing.T) {
 
 // --- process_github_release_list
 
-const dummy_release_json_url = "https://example.org/foo/release.json"
+const dummy_release_json_url = "https://github.com/foo/bar/releases/download/1.0/release.json"
 
 // a zip asset, fully uploaded, as Github describes it.
 func dummy_asset(name string) GithubReleaseAsset {
@@ -550,7 +550,7 @@ func dummy_asset(name string) GithubReleaseAsset {
 		Name:               name,
 		State:              GITHUB_RELEASE_ASSET_STATE_UPLOADED,
 		ContentType:        "application/zip",
-		BrowserDownloadURL: "https://example.org/foo/" + name,
+		BrowserDownloadURL: "https://github.com/foo/bar/releases/download/1.0/" + name,
 	}
 }
 
@@ -698,6 +698,7 @@ func Test_process_github_release_list__uses_release_json(t *testing.T) {
 	}
 	assert.Equal(t, expected, sul_game_tracks(actual))
 	assert.Equal(t, []string{dummy_release_json_url}, downloader.RequestedURLList)
+	assert.Equal(t, []int64{MAX_SMALL_FILE}, downloader.RequestedMaxList)
 }
 
 // only the newest published release's release.json is consulted, so when it has none, an
@@ -989,11 +990,11 @@ func Test_classify_using_release_json__log_levels(t *testing.T) {
 	sul := []SourceUpdate{{AssetName: "Addon-1.2.3-classic.zip", GameTrackIDSet: mapset.NewSet(GAMETRACK_CLASSIC)}}
 
 	app, _ := dummy_app_with_responses(nil)
-	actual := capture_log(func() { classify_using_release_json(app, dummy_release_json_url, sul) })
+	actual := capture_log(func() { classify_using_release_json(app, SOURCE_GITHUB, dummy_release_json_url, sul) })
 	assert.Contains(t, actual, "level=WARN")
 
 	app, _ = dummy_app_with_responses(map[string][]byte{dummy_release_json_url: []byte(`{"releases": [`)})
-	actual = capture_log(func() { classify_using_release_json(app, dummy_release_json_url, sul) })
+	actual = capture_log(func() { classify_using_release_json(app, SOURCE_GITHUB, dummy_release_json_url, sul) })
 	assert.Contains(t, actual, "level=DEBUG")
 	assert.NotContains(t, actual, "level=WARN")
 	assert.NotContains(t, actual, "level=ERROR")
@@ -1005,7 +1006,7 @@ func Test_classify_using_release_json__error_status(t *testing.T) {
 	app, _ := test_app_with_routes(t, map[string]http_utils.Fixture{dummy_release_json_url: {Status: 404, Body: []byte(given_body)}})
 	given := []SourceUpdate{{AssetName: "Addon-1.2.3.zip", GameTrackIDSet: mapset.NewSet(GAMETRACK_CLASSIC)}}
 
-	actual := classify_using_release_json(app, dummy_release_json_url, given)
+	actual := classify_using_release_json(app, SOURCE_GITHUB, dummy_release_json_url, given)
 
 	expected := map[string][]GameTrackID{"Addon-1.2.3.zip": {GAMETRACK_CLASSIC}}
 	assert.Equal(t, expected, sul_game_tracks(actual))

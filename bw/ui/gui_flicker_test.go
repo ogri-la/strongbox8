@@ -165,7 +165,7 @@ func tablelist_screen_region(tab *GUITab) image.Rectangle {
 // the screen rectangle covered by the Tk widget `id`, empty when it cannot be read.
 // must be called on the Tk thread.
 func widget_screen_region(id string) image.Rectangle {
-	out, err := tk.MainInterp().EvalAsString(fmt.Sprintf("list [winfo rootx %s] [winfo rooty %s] [winfo width %s] [winfo height %s]", id, id, id, id))
+	out, err := tk.MainInterp().UnsafeEvalAsString(fmt.Sprintf("list [winfo rootx %s] [winfo rooty %s] [winfo width %s] [winfo height %s]", id, id, id, id))
 	if err != nil {
 		return image.Rectangle{}
 	}
@@ -188,7 +188,7 @@ func widget_screen_region(id string) image.Rectangle {
 func row_screen_point(tab *GUITab, fkey string) (int, int, error) {
 	id := tab.table_widj.Tablelist.Id()
 	// `bbox` is relative to the tablelist widget, header included
-	out, err := tk.MainInterp().EvalAsString(fmt.Sprintf("list {*}[%s bbox %s] [winfo rootx %s] [winfo rooty %s]", id, fkey, id, id))
+	out, err := tk.MainInterp().UnsafeEvalAsString(fmt.Sprintf("list {*}[%s bbox %s] [winfo rootx %s] [winfo rooty %s]", id, fkey, id, id))
 	if err != nil {
 		return 0, 0, err
 	}
@@ -201,7 +201,7 @@ func row_screen_point(tab *GUITab, fkey string) (int, int, error) {
 		n[i], _ = strconv.Atoi(f)
 	}
 	x, y := n[4]+n[0]+60, n[5]+n[1]+n[3]/2
-	screen, err := tk.MainInterp().EvalAsString("list [winfo screenwidth .] [winfo screenheight .]")
+	screen, err := tk.MainInterp().UnsafeEvalAsString("list [winfo screenwidth .] [winfo screenheight .]")
 	if err != nil {
 		return 0, 0, err
 	}
@@ -217,7 +217,7 @@ func row_screen_point(tab *GUITab, fkey string) (int, int, error) {
 // must be called on the Tk thread.
 func row_striped(tab *GUITab, fkey string) bool {
 	id := tab.table_widj.Tablelist.Id()
-	out, err := tk.MainInterp().EvalAsString(fmt.Sprintf("expr {[lsearch -exact [[%s bodypath] tag names [expr {[%s index %s] + 1}].0] stripe] >= 0}", id, id, fkey))
+	out, err := tk.MainInterp().UnsafeEvalAsString(fmt.Sprintf("expr {[lsearch -exact [[%s bodypath] tag names [expr {[%s index %s] + 1}].0] stripe] >= 0}", id, id, fkey))
 	return err == nil && out == "1"
 }
 
@@ -270,7 +270,7 @@ func measure_repaints(t *testing.T, gui *GUIUI, tab *GUITab, label string, op fu
 
 	// a marker in the window title, for anything tracing the X connection
 	mark := func(phase string) {
-		gui.TkSync(func() { tk.MainInterp().Eval(fmt.Sprintf("wm title . {MARK %s %s}", phase, label)) })
+		gui.TkSync(func() { tk.MainInterp().UnsafeEval(fmt.Sprintf("wm title . {MARK %s %s}", phase, label)) })
 	}
 	mark("start")
 	op()
@@ -328,7 +328,7 @@ func drag_column_border(t *testing.T, gui *GUIUI, tab *GUITab, label string, col
 		// just inside the right edge of the column's label, where the resize handle is
 		script := "set l [%s labelpath %d]; " +
 			"list [expr {[winfo rootx $l] + [winfo width $l] - 2}] [expr {[winfo rooty $l] + [winfo height $l] / 2}] [winfo screenwidth .]"
-		out, eval_err := tk.MainInterp().EvalAsString(fmt.Sprintf(script, id, col))
+		out, eval_err := tk.MainInterp().UnsafeEvalAsString(fmt.Sprintf(script, id, col))
 		err = eval_err
 		fmt.Sscanf(out, "%d %d %d", &bx, &by, &screen_width)
 	})
@@ -342,7 +342,7 @@ func drag_column_border(t *testing.T, gui *GUIUI, tab *GUITab, label string, col
 // scrolls the table of `tab` to its left edge, so a test starts from where the table was
 // before any scrolling test. tablelist scrolls through a timer, so this waits for it.
 func scroll_to_left(gui *GUIUI, tab *GUITab) {
-	gui.TkSync(func() { tk.MainInterp().Eval(tab.table_widj.Tablelist.Id() + " xview moveto 0") })
+	gui.TkSync(func() { tk.MainInterp().UnsafeEval(tab.table_widj.Tablelist.Id() + " xview moveto 0") })
 	time.Sleep(50 * time.Millisecond)
 	gui.TkSync(func() {})
 }
@@ -359,7 +359,7 @@ func drag_horizontal_scrollbar(t *testing.T, gui *GUIUI, tab *GUITab, label stri
 		// the centre of the thumb, from the fractions the scroll bar shows
 		script := "lassign [%s get] a b; " +
 			"list [expr {[winfo rootx %s] + int(($a + $b) / 2 * [winfo width %s])}] [expr {[winfo rooty %s] + [winfo height %s] / 2}] [winfo ismapped %s]"
-		out, eval_err := tk.MainInterp().EvalAsString(fmt.Sprintf(script, id, id, id, id, id, id))
+		out, eval_err := tk.MainInterp().UnsafeEvalAsString(fmt.Sprintf(script, id, id, id, id, id, id))
 		err = eval_err
 		var mapped int
 		fmt.Sscanf(out, "%d %d %d", &x, &y, &mapped)
@@ -403,7 +403,7 @@ func park_pointer(t *testing.T) {
 	t.Helper()
 	var corner string
 	gui_for_pointer.TkSync(func() {
-		corner, _ = tk.MainInterp().EvalAsString("list [expr {[winfo screenwidth .] - 1}] [expr {[winfo screenheight .] - 1}]")
+		corner, _ = tk.MainInterp().UnsafeEvalAsString("list [expr {[winfo screenwidth .] - 1}] [expr {[winfo screenheight .] - 1}]")
 	})
 	fields := strings.Fields(corner)
 	require.Len(t, fields, 2)
@@ -461,7 +461,7 @@ func lazy_flicker_subtests(t *testing.T, app *core.App, gui *GUIUI) {
 	t.Run("expand a lazy row by command", func(t *testing.T) {
 		var hidden string
 		gui.TkSync(func() {
-			hidden, _ = tk.MainInterp().EvalAsString(tab.table_widj.Tablelist.Id() + " rowcget " + tab.placeholder_rows[parent_id] + " -hide")
+			hidden, _ = tk.MainInterp().UnsafeEvalAsString(tab.table_widj.Tablelist.Id() + " rowcget " + tab.placeholder_rows[parent_id] + " -hide")
 		})
 		assert.Equal(t, "1", hidden, "the placeholder starts hidden")
 		measure_repaints(t, gui, tab, "lazy-expand-command", func() {
@@ -554,7 +554,7 @@ func flicker_subtests(t *testing.T, app *core.App, gui *GUIUI) {
 		var menu string
 		var err error
 		gui.TkSync(func() {
-			menu, err = tk.MainInterp().EvalAsString("lindex [winfo children [. cget -menu]] 0")
+			menu, err = tk.MainInterp().UnsafeEvalAsString("lindex [winfo children [. cget -menu]] 0")
 		})
 		require.NoError(t, err)
 		require.NotEmpty(t, menu)
@@ -564,9 +564,9 @@ func flicker_subtests(t *testing.T, app *core.App, gui *GUIUI) {
 			t.Skip(err.Error())
 		}
 		measure_repaints(t, gui, tab, "menu-over-table", func() {
-			gui.TkSync(func() { tk.MainInterp().Eval(fmt.Sprintf("%s post %d %d", menu, x, y)) })
+			gui.TkSync(func() { tk.MainInterp().UnsafeEval(fmt.Sprintf("%s post %d %d", menu, x, y)) })
 			time.Sleep(200 * time.Millisecond)
-			gui.TkSync(func() { tk.MainInterp().Eval(menu + " unpost") })
+			gui.TkSync(func() { tk.MainInterp().UnsafeEval(menu + " unpost") })
 		})
 	})
 
@@ -710,7 +710,7 @@ func measure_key_echo(t *testing.T, gui *GUIUI, tab *GUITab, label string, keys 
 	gui.TkSync(func() {
 		entry_region = widget_screen_region(tab.search_entry.Id())
 		table_region = tablelist_screen_region(tab)
-		tk.MainInterp().Eval("focus " + tab.search_entry.Id())
+		tk.MainInterp().UnsafeEval("focus " + tab.search_entry.Id())
 	})
 	require.Greater(t, entry_region.Dx(), 1, "search box is not on screen")
 
@@ -789,7 +789,7 @@ func search_latency_subtests(t *testing.T, app *core.App, gui *GUIUI) {
 			// on an idle thread with a filter for "ab" done or still running
 			measure_key_echo(t, gui, tab, "key-echo", []key_press{{"a", 0}, {"b", 250 * time.Millisecond}, {"c", 700 * time.Millisecond}})
 			gui.TkSync(func() {
-				tk.MainInterp().Eval(tab.search_entry.Id() + " delete 0 end")
+				tk.MainInterp().UnsafeEval(tab.search_entry.Id() + " delete 0 end")
 				tab.ApplySearchFilter("")
 			})
 		})

@@ -3,10 +3,12 @@ package strongbox
 import (
 	"fmt"
 	"math/rand"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"testing/quick"
+	"unicode/utf8"
 
 	mapset "github.com/deckarep/golang-set/v2"
 	"github.com/stretchr/testify/assert"
@@ -116,4 +118,38 @@ func Test_coerce_toc_data__property(t *testing.T) {
 		return true
 	}
 	assert.Nil(t, quick.Check(supported, &quick.Config{MaxCount: 2000}))
+}
+
+// a .toc written in another encoding is read with the replacement character in place of
+// each invalid byte.
+func Test_ParseTOCFile__invalid_utf8(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "EveryAddon")
+	assert.NoError(t, os.Mkdir(dir, 0o755))
+	path := filepath.Join(dir, "EveryAddon.toc")
+	assert.NoError(t, os.WriteFile(path, []byte("## Interface: 110000\n## Title: Every\xffAddon\n## Notes: caf\xe9\n"), 0o644))
+
+	actual, err := ParseTOCFile(path)
+	assert.NoError(t, err)
+	assert.Equal(t, "caf�", actual.Notes)
+	assert.Equal(t, "Every�Addon", actual.Label)
+}
+
+// a WoWInterface ID that fails its grammar is not a source.
+func Test_coerce_toc_data__x_wowi_id_grammar(t *testing.T) {
+	for _, given := range []string{"0", "0123", "12345678901"} {
+		actual := coerce_toc_data(map[string]string{"x-wowi-id": given}, "/EveryAddon/EveryAddon.toc")
+		assert.Empty(t, actual.SourceMapList, given)
+	}
+}
+
+// every value read from a .toc is valid UTF-8, whatever bytes the file holds.
+func FuzzParseTOCFile(f *testing.F) {
+	f.Add("## Interface: 110000\n## Title: EveryAddon\n## Notes: caf\xe9\n")
+	f.Add("# ## Title: x\n## X-Github: https://github.com/a/b\n")
+	f.Fuzz(func(t *testing.T, given string) {
+		for key, val := range parse_toc_file(given) {
+			assert.True(t, utf8.ValidString(key), "%q", key)
+			assert.True(t, utf8.ValidString(val), "%q", val)
+		}
+	})
 }

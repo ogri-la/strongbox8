@@ -4,6 +4,9 @@ namespace eval ttk::theme::parade {
 
     package provide ttk::theme::parade 0.1
 
+    # the theme's directory, read while this file is sourced. `info script` is empty when a proc runs later.
+    variable theme_dir [file dirname [file normalize [info script]]]
+
     proc LoadImages {imgdir {patterns {*.gif}}} {
         foreach pattern $patterns {
             foreach file [glob -directory $imgdir $pattern] {
@@ -390,7 +393,8 @@ namespace eval ttk::theme::parade {
         }
 
         # source customisations if present
-        set overrides_file [file join [file dirname [info script]] "parade-overrides.tcl"]
+        variable theme_dir
+        set overrides_file [file join $theme_dir "parade-overrides.tcl"]
         if {[file exists $overrides_file]} {
             source $overrides_file
         } else {

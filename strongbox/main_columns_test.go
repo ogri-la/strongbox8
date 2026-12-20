@@ -85,11 +85,11 @@ func blank_width(gui *ui.GUIUI, tab_title string) int {
 // returns false when the window does not take that width: a window manager can keep a
 // window's size.
 func request_window_width(gui *ui.GUIUI, width int) bool {
-	gui.TkSync(func() { tk.MainInterp().Eval(fmt.Sprintf("wm geometry . %dx600", width)) })
+	gui.TkSync(func() { tk.MainInterp().UnsafeEval(fmt.Sprintf("wm geometry . %dx600", width)) })
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		var out int
-		gui.TkSync(func() { out, _ = tk.MainInterp().EvalAsInt("winfo width .") })
+		gui.TkSync(func() { out, _ = tk.MainInterp().UnsafeEvalAsInt("winfo width .") })
 		if out == width {
 			return true
 		}
@@ -106,15 +106,15 @@ func installed_tab_fitting(t *testing.T, gui *ui.GUIUI, selected_columns []strin
 	gui.SetActiveTab(installed)
 	gui.Show()
 	var geometry string
-	gui.TkSync(func() { geometry, _ = tk.MainInterp().EvalAsString("wm geometry .") })
-	defer gui.TkSync(func() { tk.MainInterp().Eval("wm geometry . " + geometry) })
+	gui.TkSync(func() { geometry, _ = tk.MainInterp().UnsafeEvalAsString("wm geometry .") })
+	defer gui.TkSync(func() { tk.MainInterp().UnsafeEval("wm geometry . " + geometry) })
 	request_window_width(gui, 1000)
 	defer tab.SetColumnAttrs(installed_columns(selected_columns))
 
 	// wide enough for the columns at their widths, plus blank space for the description
 	if blank := blank_width(gui, installed); blank < 100 {
 		var window_width int
-		gui.TkSync(func() { window_width, _ = tk.MainInterp().EvalAsInt("winfo width .") })
+		gui.TkSync(func() { window_width, _ = tk.MainInterp().UnsafeEvalAsInt("winfo width .") })
 		request_window_width(gui, window_width-blank+100)
 	}
 	if blank := blank_width(gui, installed); blank < 0 {

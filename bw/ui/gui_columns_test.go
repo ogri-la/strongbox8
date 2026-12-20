@@ -108,7 +108,7 @@ func measure_table(t *testing.T, gui *GUIUI, tab *GUITab) table_measure {
 	var out string
 	var err error
 	gui.TkSync(func() {
-		out, err = tk.MainInterp().EvalAsString(fmt.Sprintf(script, tab.table_widj.Tablelist.Id()))
+		out, err = tk.MainInterp().UnsafeEvalAsString(fmt.Sprintf(script, tab.table_widj.Tablelist.Id()))
 	})
 	require.NoError(t, err)
 	field_list := strings.Fields(out) // the test columns' titles have no spaces
@@ -156,11 +156,11 @@ func filled(m table_measure) bool {
 // returns false when the window does not take that width: a window manager can keep a
 // window's size.
 func request_window_size(gui *GUIUI, width int, height int) bool {
-	gui.TkSync(func() { tk.MainInterp().Eval(fmt.Sprintf("wm geometry . %dx%d", width, height)) })
+	gui.TkSync(func() { tk.MainInterp().UnsafeEval(fmt.Sprintf("wm geometry . %dx%d", width, height)) })
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		var out string
-		gui.TkSync(func() { out, _ = tk.MainInterp().EvalAsString("winfo width .") })
+		gui.TkSync(func() { out, _ = tk.MainInterp().UnsafeEvalAsString("winfo width .") })
 		if out == strconv.Itoa(width) {
 			return true
 		}
@@ -179,7 +179,7 @@ func narrow_table(t *testing.T, gui *GUIUI, tab *GUITab, width int) {
 	eventually_table(t, gui, tab, "the details pane opens", func(m table_measure) bool { return m.table_width < before.table_width })
 	// the sash exists once the details pane is laid out
 	eventually_table(t, gui, tab, "the table narrows", func(m table_measure) bool {
-		gui.TkSync(func() { tk.MainInterp().Eval(fmt.Sprintf("%s sash place 0 %d 0", tab.paned.Id(), width)) })
+		gui.TkSync(func() { tk.MainInterp().UnsafeEval(fmt.Sprintf("%s sash place 0 %d 0", tab.paned.Id(), width)) })
 		return m.table_width <= width
 	})
 }
@@ -204,7 +204,7 @@ func label_border(t *testing.T, gui *GUIUI, tab *GUITab, col int) (int, int) {
 	var out string
 	var err error
 	gui.TkSync(func() {
-		out, err = tk.MainInterp().EvalAsString(fmt.Sprintf(script, tab.table_widj.Tablelist.Id(), col))
+		out, err = tk.MainInterp().UnsafeEvalAsString(fmt.Sprintf(script, tab.table_widj.Tablelist.Id(), col))
 	})
 	require.NoError(t, err)
 	var x, y int
@@ -295,7 +295,7 @@ func column_fitting_subtests(t *testing.T, app *core.App, gui *GUIUI) {
 		text_width := func(text string) int {
 			var width int
 			gui.TkSync(func() {
-				width, _ = tk.MainInterp().EvalAsInt(fmt.Sprintf("font measure [%s cget -font] {%s}", tab.table_widj.Tablelist.Id(), text))
+				width, _ = tk.MainInterp().UnsafeEvalAsInt(fmt.Sprintf("font measure [%s cget -font] {%s}", tab.table_widj.Tablelist.Id(), text))
 			})
 			return width
 		}
@@ -345,7 +345,7 @@ func column_fitting_subtests(t *testing.T, app *core.App, gui *GUIUI) {
 			assert.Equal(t, before.column(t, title).total, m.column(t, title).total, "%s keeps its width", title)
 		}
 		var xview string
-		gui.TkSync(func() { xview, _ = tk.MainInterp().EvalAsString(tab.table_widj.Tablelist.Id() + " xview") })
+		gui.TkSync(func() { xview, _ = tk.MainInterp().UnsafeEvalAsString(tab.table_widj.Tablelist.Id() + " xview") })
 		assert.NotEqual(t, "0.0 1.0", xview, "the table scrolls horizontally")
 		widen_table(t, gui, tab)
 	})
@@ -414,7 +414,7 @@ func column_fitting_subtests(t *testing.T, app *core.App, gui *GUIUI) {
 		assert.Equal(t, []string{core.ITEM_FIELD_DESC, "version", core.ITEM_FIELD_NAME}, []string{m.column_list[0].title, m.column_list[1].title, m.column_list[2].title}, "declared order first")
 		var tree_col string
 		gui.TkSync(func() {
-			tree_col, _ = tk.MainInterp().EvalAsString(vis_tab.table_widj.Tablelist.Id() + " cget -treecolumn")
+			tree_col, _ = tk.MainInterp().UnsafeEvalAsString(vis_tab.table_widj.Tablelist.Id() + " cget -treecolumn")
 		})
 		assert.Equal(t, "0", tree_col, "the tree is in the first visible column")
 
@@ -423,7 +423,7 @@ func column_fitting_subtests(t *testing.T, app *core.App, gui *GUIUI) {
 			{Title: "version"},
 		})
 		gui.TkSync(func() {
-			tree_col, _ = tk.MainInterp().EvalAsString(vis_tab.table_widj.Tablelist.Id() + " cget -treecolumn")
+			tree_col, _ = tk.MainInterp().UnsafeEvalAsString(vis_tab.table_widj.Tablelist.Id() + " cget -treecolumn")
 		})
 		assert.Equal(t, "1", tree_col, "the tree moves to the first visible column")
 		show_tab(t, gui, tab)
@@ -452,7 +452,7 @@ func column_fitting_subtests(t *testing.T, app *core.App, gui *GUIUI) {
 		}
 		var stretch string
 		gui.TkSync(func() {
-			stretch, _ = tk.MainInterp().EvalAsString(empty_tab.table_widj.Tablelist.Id() + " cget -stretch")
+			stretch, _ = tk.MainInterp().UnsafeEvalAsString(empty_tab.table_widj.Tablelist.Id() + " cget -stretch")
 		})
 		assert.Equal(t, strconv.Itoa(len(m.column_list)-1), stretch, "the last column stretches")
 		show_tab(t, gui, tab)
@@ -468,7 +468,7 @@ func column_fitting_subtests(t *testing.T, app *core.App, gui *GUIUI) {
 		gui.TkSync(func() {
 			fkey, present := lazy_tab.placeholder_rows["fitting-lazy-dir"]
 			require.True(t, present, "the lazy row has a placeholder")
-			text, _ = tk.MainInterp().EvalAsString(fmt.Sprintf("%s cellcget %s,1 -text", lazy_tab.table_widj.Tablelist.Id(), fkey))
+			text, _ = tk.MainInterp().UnsafeEvalAsString(fmt.Sprintf("%s cellcget %s,1 -text", lazy_tab.table_widj.Tablelist.Id(), fkey))
 		})
 		assert.Equal(t, "...", text)
 
@@ -476,8 +476,8 @@ func column_fitting_subtests(t *testing.T, app *core.App, gui *GUIUI) {
 		var ns_text, name_text string
 		gui.TkSync(func() {
 			fkey := lazy_tab.placeholder_rows["fitting-lazy-dir"]
-			ns_text, _ = tk.MainInterp().EvalAsString(fmt.Sprintf("%s cellcget %s,0 -text", lazy_tab.table_widj.Tablelist.Id(), fkey))
-			name_text, _ = tk.MainInterp().EvalAsString(fmt.Sprintf("%s cellcget %s,1 -text", lazy_tab.table_widj.Tablelist.Id(), fkey))
+			ns_text, _ = tk.MainInterp().UnsafeEvalAsString(fmt.Sprintf("%s cellcget %s,0 -text", lazy_tab.table_widj.Tablelist.Id(), fkey))
+			name_text, _ = tk.MainInterp().UnsafeEvalAsString(fmt.Sprintf("%s cellcget %s,1 -text", lazy_tab.table_widj.Tablelist.Id(), fkey))
 		})
 		assert.Equal(t, "...", ns_text, "the text follows the first visible column")
 		assert.Equal(t, "", name_text, "the hidden column's text is removed")
@@ -569,18 +569,20 @@ func column_fitting_subtests(t *testing.T, app *core.App, gui *GUIUI) {
 		})
 		assert.Greater(t, m.column(t, core.ITEM_FIELD_DESC).requested, before.column(t, core.ITEM_FIELD_DESC).requested, "the description is as wide as its values")
 		var cursor string
-		gui.TkSync(func() { cursor, _ = tk.MainInterp().EvalAsString(tab.table_widj.Tablelist.Id() + " cget -cursor") })
+		gui.TkSync(func() {
+			cursor, _ = tk.MainInterp().UnsafeEvalAsString(tab.table_widj.Tablelist.Id() + " cget -cursor")
+		})
 		assert.NotEqual(t, "watch", cursor, "the busy cursor is restored")
 	})
 
 	t.Run("a background error restores a table's busy cursor", func(t *testing.T) {
 		id := tab.table_widj.Tablelist.Id()
 		gui.TkSync(func() {
-			tk.MainInterp().Eval(id + " setbusycursor; after idle {error {a test error while the table is busy}}")
+			tk.MainInterp().UnsafeEval(id + " setbusycursor; after idle {error {a test error while the table is busy}}")
 		})
 		assert.Eventually(t, func() bool {
 			var cursor string
-			gui.TkSync(func() { cursor, _ = tk.MainInterp().EvalAsString(id + " cget -cursor") })
+			gui.TkSync(func() { cursor, _ = tk.MainInterp().UnsafeEvalAsString(id + " cget -cursor") })
 			return cursor != "watch"
 		}, 5*time.Second, 20*time.Millisecond)
 	})

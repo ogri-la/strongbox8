@@ -95,7 +95,7 @@ func CheckForStrongboxUpdate(app *core.App) {
 	if !FindSettings(app).Preferences.CheckForUpdate {
 		return
 	}
-	b, err := download_ok(app, STRONGBOX_RELEASES_URL, "github", github_headers())
+	b, err := download_ok(app, STRONGBOX_RELEASES_URL, "github", github_headers(), MAX_API_BYTES)
 	if err != nil {
 		slog.Warn("failed to check for a newer strongbox", "error", err)
 		return

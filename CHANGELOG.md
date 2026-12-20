@@ -17,9 +17,61 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 * strongbox, column widths follow the catalogue's data: name 30 characters, tags 20, versions 25 and 30
+* HTTP requests are made only over HTTPS and only to known hosts (bw)
+    - GitHub, GitLab, WoWInterface and the default catalogue host
+    - redirects are checked the same way, at most 10 are followed, and they carry only `Accept` and `User-Agent`
+    - the HTTP cache is readable only by the user
+* strongbox, a catalogue location in the settings on another host is refused with a warning
+* strongbox, a download, `release.json` or `.toc` URL from a host's response must be on that source's hosts
+    - a GitLab `release.json` link marked external is not used
+* strongbox, `GITHUB_TOKEN` is read once at startup and sent only to `api.github.com`
+* strongbox, source IDs follow a grammar per host, checked wherever they are read
+    - GitHub `owner/repo`, GitLab two or three path segments, WoWInterface a number
+    - no request is made for an addon whose source ID fails
+* strongbox, URLs from catalogues, `.toc` files, settings and the user lose their query and fragment
+    - `http://` on a known host is read as `https://`, any other `http://` URL is refused
+    - user information, ports and IP addresses are refused
+* strongbox, catalogue entries are checked field by field, the user catalogue too
+    - an entry whose URL names another addon or another host is discarded
+    - a user catalogue that lost entries is copied before it is next written
+* strongbox, nfo files are read with the rules used to write them
+    - an addon whose nfo file is invalid is ignored, with the reason, instead of losing its ignore and pin flags
+    - an addon installed from CurseForge or Tukui is ignored, with the reason
+    - such an nfo file is written as grouping data only when next changed
+* strongbox, `.toc` files are read as UTF-8, invalid bytes become `�`
+* strongbox, an addons directory added from the GUI must be an absolute path
+* strongbox, an addons directory whose name is not valid UTF-8 is skipped with a warning
+* every download has a size limit, counted as it arrives (bw)
+    - a download over its limit fails, leaves no file and is not cached
+* strongbox, addon downloads are limited to 50 MiB, catalogues to 32 MiB, host responses to 16 MiB, `release.json` and `.toc` files to 1 MiB
+    - an addon over 50 MiB is not installed, and the user is told it is larger than strongbox allows
+* strongbox, addon zips are refused when they:
+    - declare more than 1 GiB unpacked, or hold more than 50,000 entries
+    - have a path deeper than 32 directories, or a name longer than 255 bytes
+    - have a name that is not valid UTF-8, or holds a control character or any of `<>:"|?*`
+    - have a name Windows reserves, such as `con.lua`, or a name ending in a dot or a space
+    - have two paths that differ only by case
+* strongbox, extracted files have mode `0o644` and directories `0o755`, whatever the zip records
+* strongbox, extraction never follows a symbolic link in the addons directory
+    - an install that would write through a symbolic link, or over something that is not a file, is refused, and nothing is removed
+    - an extracted file replaces an existing file, so a hard link to a file elsewhere is not written through
+    - a downloaded zip whose install is refused is deleted
+* strongbox, an update whose version is too long for nfo data is refused before the installed version is removed
+* strongbox, an install over an addon whose nfo file is invalid is refused, even from a zip, so the file is kept
+* strongbox, a user catalogue that held CurseForge or Tukui entries is copied before it is next written
+* strongbox, nfo keys are compared exactly and may appear once
+
+### Removed
+
+* gui, the theme editor is left out of release builds (bw)
+    - `./manage.sh build` includes it; a plain `go build` needs `-tags themeeditor`
+    - Tcl test scripts are no longer embedded or installed into the data directory
 
 ### Fixed
 
+* gui, text from catalogues, `.toc` files and filenames can no longer run Tcl commands (bw)
+    - every value placed in a Tcl script is escaped
+    - text that is not valid UTF-8 shows a replacement character and no longer stops the GUI
 * gui, a column declared hidden is hidden from the start, and can be shown again (bw)
 * gui, a row's expand control is in the first visible column (bw)
 * gui, right-sizing a column with a fixed width and a maximum width no longer fails and leaves a busy cursor (bw)

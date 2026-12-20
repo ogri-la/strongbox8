@@ -1,0 +1,15 @@
+{
+  "installed-version": "3.01",
+  "name": "elvui",
+  "group-id": "https://www.tukui.org/classic-wotlk-addons.php?id=2",
+  "primary?": true,
+  "source": "tukui-classic-wotlk",
+  "source-id": 2,
+  "installed-game-track": "classic-wotlk",
+  "source-map-list": [
+    {
+      "source": "tukui-classic-wotlk",
+      "source-id": 2
+    }
+  ]
+}

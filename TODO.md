@@ -320,7 +320,10 @@ added: 2026-06-07
 effort: low
 tags: strongbox, data-integrity
 source: strongbox/src/core.go:571
+updated: 2026-12-20
 summary: When .nfo data exists but is unreadable (bad JSON), delete the corrupt file rather than leaving it in place
+
+Strict nfo reading in the security pass makes an addon with an invalid nfo ignored, with every change to it refused, so it is stuck until the file is removed by hand. v7 deleted the file; moving it aside to `.invalid` when the user stops ignoring the addon is an option to investigate.
 ---
 
 ---

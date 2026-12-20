@@ -306,13 +306,13 @@ if {![info exists ::flicker::installed]} {
     }
 }
 `
-	return tk.MainInterp().Eval(script)
+	return tk.MainInterp().UnsafeEval(script)
 }
 
 // zeroes every counter.
 // must be called on the Tk thread.
 func reset_tk_counters() error {
-	return tk.MainInterp().Eval(`
+	return tk.MainInterp().UnsafeEval(`
 foreach name [array names ::flicker::counts] { set ::flicker::counts($name) 0 }
 foreach name [array names ::flicker::millis] { set ::flicker::millis($name) 0 }`)
 }
@@ -326,7 +326,7 @@ func read_tk_millis() (map[string]float64, error) {
 // returns the Tcl array `name` of numbers as a map, keyed by element name.
 // must be called on the Tk thread.
 func read_tk_number_array(name string) (map[string]float64, error) {
-	out, err := tk.MainInterp().EvalAsString("array get " + name)
+	out, err := tk.MainInterp().UnsafeEvalAsString("array get " + name)
 	if err != nil {
 		return nil, err
 	}

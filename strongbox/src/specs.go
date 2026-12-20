@@ -39,8 +39,8 @@ var source_map_schema = z.Struct(z.Shape{
 // --- NFO
 
 // a complete nfo: the per-addon data written to an addon directory as `.strongbox.json`.
-// strongbox only writes live hosts and game tracks. reading is more forgiving, see
-// `valid_nfo_for_read`.
+// read with the same rules, see `parse_nfo_object`. a legacy-host object is read with
+// `_nfo_legacy_schema` instead.
 var _nfo_schema = z.Struct(z.Shape{
 	"InstalledVersion":     z.String().Required(),
 	"Name":                 z.String().Required(),
@@ -72,9 +72,27 @@ var _nfo_just_grouped_schema = z.Struct(z.Shape{
 	"PinnedVersion":        z.String().Optional(),
 })
 
+// a complete nfo naming a host that no longer exists, written by strongbox 7. read only:
+// strongbox writes it as a grouping-only nfo, see `nfo_migrate_legacy`.
+var _nfo_legacy_schema = z.Struct(z.Shape{
+	"InstalledVersion":     z.String().Required(),
+	"Name":                 z.String().Required(),
+	"GroupID":              z.String().Required(),
+	"Primary":              z.Bool(),
+	"Source":               z.String().Required().OneOf(DISABLED_HOSTS.ToSlice()),
+	"InstalledGameTrackID": z.String().Required().OneOf(ALL_GAME_TRACKS_LIST),
+	"SourceID":             FlexStringSchema().Required(),
+	"SourceMapList":        z.Slice(z.Struct(z.Shape{"Source": z.String().Required(), "SourceID": FlexStringSchema().Required()})),
+	"Ignored":              z.Ptr(z.Bool().Optional()),
+	"PinnedVersion":        z.String().Optional(),
+})
+
 // returns the issues that stop `nfo` being written: it must be a complete nfo or a
 // grouping-only nfo. nil when it is valid.
 func (nfo *NFO) Valid() z.ZogIssueMap {
+	if err := nfo_field_errors(*nfo); err != nil {
+		return z.ZogIssueMap{"$root": {&z.ZogIssue{Message: err.Error()}}}
+	}
 	err1 := _nfo_schema.Validate(nfo)
 	if err1 == nil {
 		return nil

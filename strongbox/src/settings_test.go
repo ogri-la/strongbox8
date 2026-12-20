@@ -188,21 +188,44 @@ func Test_parse_settings__catalogue_location_list(t *testing.T) {
 	assert.True(t, has_warning(actual.Issues))
 
 	// invalid entries are discarded, valid ones kept
-	actual = must_parse_settings(t, `{"catalogue-location-list": [1, {}, {"name": "x"}, {"name": "mine", "label": "Mine", "source": "https://example.org/c.json"}]}`)
-	assert.Equal(t, []CatalogueLocation{{Name: "mine", Label: "Mine", Source: "https://example.org/c.json"}}, actual.Settings.CatalogueLocationList)
+	actual = must_parse_settings(t, `{"catalogue-location-list": [1, {}, {"name": "x"}, {"name": "mine", "label": "Mine", "source": "https://raw.githubusercontent.com/a/b/main/c.json"}]}`)
+	assert.Equal(t, []CatalogueLocation{{Name: "mine", Label: "Mine", Source: "https://raw.githubusercontent.com/a/b/main/c.json"}}, actual.Settings.CatalogueLocationList)
 	assert.True(t, has_warning(actual.Issues))
 
 	// dead hosts are removed
 	actual = must_parse_settings(t, `{"catalogue-location-list": [
-		{"name": "short", "label": "Short", "source": "https://example.org/short.json"},
-		{"name": "curseforge", "label": "C", "source": "https://example.org/c.json"},
-		{"name": "tukui", "label": "T", "source": "https://example.org/t.json"}]}`)
+		{"name": "short", "label": "Short", "source": "https://raw.githubusercontent.com/a/b/main/short.json"},
+		{"name": "curseforge", "label": "C", "source": "https://raw.githubusercontent.com/a/b/main/c.json"},
+		{"name": "tukui", "label": "T", "source": "https://raw.githubusercontent.com/a/b/main/t.json"}]}`)
 	assert.Equal(t, []string{"short"}, []string{actual.Settings.CatalogueLocationList[0].Name})
 	assert.Len(t, actual.Settings.CatalogueLocationList, 1)
 
-	// a non-https source is discarded
+	// a plain HTTP source on a known host is read as HTTPS, without its query
+	actual = must_parse_settings(t, `{"catalogue-location-list": [{"name": "x", "label": "X", "source": "http://raw.githubusercontent.com/a/b/main/c.json?x=1"}]}`)
+	assert.Equal(t, "https://raw.githubusercontent.com/a/b/main/c.json", actual.Settings.CatalogueLocationList[0].Source)
+
+	// a plain HTTP source on another host is discarded
 	actual = must_parse_settings(t, `{"catalogue-location-list": [{"name": "x", "label": "X", "source": "http://example.org/c.json"}]}`)
 	assert.Empty(t, actual.Settings.CatalogueLocationList)
+
+	// names and labels are checked
+	actual = must_parse_settings(t, `{"catalogue-location-list": [
+		{"name": "a b", "label": "A", "source": "https://raw.githubusercontent.com/a/b/main/a.json"},
+		{"name": "c", "label": "C\u0007", "source": "https://raw.githubusercontent.com/a/b/main/c.json"},
+		{"name": "d", "label": "D", "source": "https://raw.githubusercontent.com/a/b/main/d.json"}]}`)
+	assert.Len(t, actual.Settings.CatalogueLocationList, 1)
+	assert.Equal(t, "d", actual.Settings.CatalogueLocationList[0].Name)
+
+	// a source on a host that is not allowed is discarded with a warning naming the host,
+	// and the others are kept
+	actual = must_parse_settings(t, `{"catalogue-location-list": [
+		{"name": "elsewhere", "label": "E", "source": "https://example.org/catalogue.json"},
+		{"name": "short", "label": "Short", "source": "https://raw.githubusercontent.com/a/b/main/short.json"}]}`)
+	assert.Equal(t, []string{"short"}, []string{actual.Settings.CatalogueLocationList[0].Name})
+	assert.Len(t, actual.Settings.CatalogueLocationList, 1)
+	assert.True(t, slices.ContainsFunc(actual.Issues, func(i Issue) bool {
+		return i.Level == slog.LevelWarn && strings.Contains(i.Message, "elsewhere") && strings.Contains(i.Message, "example.org")
+	}), actual.Issues)
 }
 
 // clj: `config_test.clj/invalid-addon-dirs-in-cfg`, changed: missing directories are kept

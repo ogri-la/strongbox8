@@ -1,0 +1,9 @@
+{
+  "installed-version": "1.2.3",
+  "name": "someaddon",
+  "group-id": "https://www.wowinterface.com/downloads/info25324",
+  "primary?": true,
+  "source": "wowinterface",
+  "source-id": 25324,
+  "installed-game-track": "retail"
+}

@@ -1,0 +1,15 @@
+{
+  "installed-version": "9.0.2",
+  "name": "bequiet",
+  "group-id": "https://www.curseforge.com/wow/addons/bequiet",
+  "primary?": true,
+  "source": "curseforge",
+  "source-id": 102609,
+  "installed-game-track": "retail",
+  "source-map-list": [
+    {
+      "source": "curseforge",
+      "source-id": 102609
+    }
+  ]
+}

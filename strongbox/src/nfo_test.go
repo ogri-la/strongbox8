@@ -133,7 +133,7 @@ func Test_read_nfo_file__ignore_only(t *testing.T) {
 // invalid nfo data is reported and treated as absent, and the file is left alone.
 // clj: `nfo_test.clj/read-nfo--invalid`, changed: the file is no longer deleted
 func Test_read_nfo_file__invalid(t *testing.T) {
-	for _, given := range []string{`{}`, `[]`, `1`, `{"foo": "bar"}`, `null`, `{"group-id": ""}`, `{"ignore?": "yes"}`,
+	for _, given := range []string{`{}`, `[]`, `1`, `{"foo": "bar"}`, `null`, `{"group-id": ""}`, `{"ignore?": "yes"}`, `{"ignore?": null}`, `{"ignore?": true, "ignore?": false}`,
 		`{"group-id": "x", "installed-game-track": "classic-bfa"}`, `[{"group-id": "x"}, {"name": "no group"}]`, `{not json`} {
 		addon_dir := addon_dir_with_nfo(t, given)
 		_, err := read_nfo_file(addon_dir)
@@ -195,7 +195,7 @@ func Test_write_nfo_file__empty_deletes(t *testing.T) {
 func Test_write_nfo_file__invalid_refused(t *testing.T) {
 	cases := []NFO{
 		{GroupID: ""},
-		test_fixture_nfo_single, // curseforge
+		func() NFO { n := test_fixture_nfo_single; n.Legacy = false; return n }(), // curseforge, not read from disk
 		func() NFO { n := full_nfo("x", "x", "1"); n.InstalledGameTrackID = "classic-bfa"; return n }(),
 		func() NFO { n := full_nfo("x", "x", "1"); n.InstalledGameTrackID = GAMETRACK_RETAIL_CLASSIC; return n }(),
 	}
@@ -287,7 +287,11 @@ func Test_nfo_file__round_trip(t *testing.T) {
 		stack := []NFO{}
 		for j := range 1 + r.Intn(4) {
 			source := hosts[r.Intn(len(hosts))]
-			source_id := FlexString(fmt.Sprintf("id-%d", r.Intn(1000)))
+			source_id := map[Source]FlexString{
+				SOURCE_GITHUB: FlexString(fmt.Sprintf("owner/repo-%d", r.Intn(1000))),
+				SOURCE_GITLAB: FlexString(fmt.Sprintf("group/project-%d", r.Intn(1000))),
+				SOURCE_WOWI:   FlexString(fmt.Sprintf("%d", 1+r.Intn(1000))),
+			}[source]
 			nfo := NFO{
 				GroupID:              fmt.Sprintf("https://example.org/%d-%d", i, j),
 				Primary:              r.Intn(2) == 0,

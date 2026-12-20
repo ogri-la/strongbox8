@@ -1,0 +1,32 @@
+[
+  {
+    "installed-version": "8.0",
+    "name": "autorepair",
+    "group-id": "https://www.curseforge.com/wow/addons/autorepair",
+    "primary?": true,
+    "source": "curseforge",
+    "source-id": 15418,
+    "installed-game-track": "retail",
+    "source-map-list": [
+      {
+        "source": "curseforge",
+        "source-id": 15418
+      }
+    ]
+  },
+  {
+    "installed-version": "9.0.1",
+    "name": "autorepair",
+    "group-id": "https://www.wowinterface.com/downloads/info25324",
+    "primary?": true,
+    "source": "wowinterface",
+    "source-id": 25324,
+    "installed-game-track": "retail",
+    "source-map-list": [
+      {
+        "source": "wowinterface",
+        "source-id": 25324
+      }
+    ]
+  }
+]

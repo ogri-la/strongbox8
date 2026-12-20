@@ -92,6 +92,24 @@ func Test_AddAddonsDir__not_a_directory(t *testing.T) {
 	assert.Empty(t, FindSettings(app).AddonsDirList)
 }
 
+// a relative path is refused, even when it names a directory from the working directory.
+func Test_AddAddonsDir__relative(t *testing.T) {
+	app := test_app_with_settings(t, NewSettings())
+	dir := t.TempDir()
+	assert.NoError(t, os.Mkdir(filepath.Join(dir, "AddOns"), 0o755))
+	t.Chdir(dir)
+	err := AddAddonsDir(app, "AddOns")
+	assert.ErrorContains(t, err, "absolute")
+	assert.ErrorContains(t, err, "AddOns")
+	assert.Empty(t, FindSettings(app).AddonsDirList)
+}
+
+// the addons dir's link is a file URL, with characters that are special in URLs escaped.
+func Test_AddonsDir_ItemMap__url(t *testing.T) {
+	actual := MakeAddonsDir("/games/WoW #1/?x/AddOns").ItemMap()[core.ITEM_FIELD_URL]
+	assert.Equal(t, "file:///games/WoW%20%231/%3Fx/AddOns", actual)
+}
+
 func Test_SelectAddonsDir(t *testing.T) {
 	a := test_dir(t, "a")
 	b := test_dir(t, "b")

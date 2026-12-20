@@ -27,10 +27,11 @@ rest=$*
 
 # runs a command that needs an X display. without one, a virtual display is used, large
 # enough for the main window so tests driving a pointer are not skipped.
+# the virtual display has no window manager, so atk's tests skip what only a window manager does.
 # -a 'pick a free display number'
 xvfb() {
     if test -z "${DISPLAY:-}"; then
-        xvfb-run -a -s "-screen 0 1280x900x24" "$@"
+        ATK_TEST_NO_WINDOW_MANAGER=1 xvfb-run -a -s "-screen 0 1280x900x24" "$@"
     else
         "$@"
     fi
@@ -78,11 +79,13 @@ elif test "$cmd" = "build.all"; then
     # CGO_ENABLED=0 skips CGO and linking against glibc to build static binaries.
     # -a 'build all'
     # -v 'verbose'
+    # -tags themeeditor 'include the theme editor, a development tool. releases do not have it'
     ./manage.sh clean
     go build \
         -C strongbox \
         -a \
-        -v
+        -v \
+        -tags themeeditor
     echo "wrote ./strongbox/strongbox"
     exit 0
 
@@ -96,9 +99,11 @@ elif test "$cmd" = "build"; then
     ./manage.sh clean
     # -C Change to dir before running the command.
     # -v 'verbose'
+    # -tags themeeditor 'include the theme editor, a development tool. releases do not have it'
     go build \
         -C strongbox \
-        -v
+        -v \
+        -tags themeeditor
     echo "wrote ./strongbox/strongbox"
     exit 0
 
@@ -239,6 +244,22 @@ elif test "$cmd" = "test"; then
     )
     (
         cd bw
+        xvfb go test \
+            -v \
+            $race \
+            -timeout=60s \
+            ./...
+        # the GUI again, with the theme editor built in
+        xvfb go test \
+            -v \
+            $race \
+            -timeout=60s \
+            -tags themeeditor \
+            ./ui
+    )
+    # the atk fork, including the audit of how it builds Tcl scripts
+    (
+        cd atk
         xvfb go test \
             -v \
             $race \

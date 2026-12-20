@@ -16,7 +16,7 @@ jobs:
 
     steps:
     - name: checkout
-      uses: actions/checkout@v3
+      uses: actions/checkout@v5
 
     - name: Install dependencies
       run: |
@@ -33,13 +33,7 @@ jobs:
             libxext-dev \
             libxfixes-dev
 
-    - name: Start xvfb
-      run: |
-        export DISPLAY=:99
-        Xvfb :99 -screen 0 1024x768x16 &
-        sleep 3
-
     - name: Run tests
       run: |
         ./manage.sh clean # will pull ./atk
-        DISPLAY=:99 ./manage.sh test
+        ./manage.sh test # without a DISPLAY, runs the GUI tests under xvfb-run, see `manage.sh`

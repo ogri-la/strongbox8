@@ -63,7 +63,7 @@ Uses `revive` linter with configuration in `revive.toml`:
 
 ## Build System
 
-- Go 1.24.4+ required
+- Go 1.26+ required (`atk` declares 1.24.4)
 - CGO enabled for Tcl/TK integration
 - Cross-compilation supports Linux and Windows (arm64/amd64)
 - Release builds include UPX compression for amd64 binaries

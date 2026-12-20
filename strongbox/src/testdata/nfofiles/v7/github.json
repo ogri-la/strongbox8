@@ -1,0 +1,15 @@
+{
+  "installed-version": "2.04",
+  "name": "healcomm",
+  "group-id": "https://github.com/Aviana/HealComm",
+  "primary?": true,
+  "source": "github",
+  "source-id": "Aviana/HealComm",
+  "installed-game-track": "classic",
+  "source-map-list": [
+    {
+      "source": "github",
+      "source-id": "Aviana/HealComm"
+    }
+  ]
+}

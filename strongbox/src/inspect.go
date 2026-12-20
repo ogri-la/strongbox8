@@ -31,6 +31,9 @@ type AddonReport struct {
 
 // returns why the directory `ia` is ignored, or "" when it is not.
 func ignored_reason(ia InstalledAddon) string {
+	if ia.NFOInvalid != "" {
+		return "its nfo file is invalid: " + ia.NFOInvalid
+	}
 	if flag := ia.NFOFile.Ignored(); flag != nil {
 		if *flag {
 			return "ignored by the user"
@@ -39,6 +42,10 @@ func ignored_reason(ia InstalledAddon) string {
 	}
 	if ia.VersionControlled {
 		return "under version control"
+	}
+	if ia.LegacyHost() {
+		top, _ := ia.NFOFile.Top()
+		return "installed from " + top.Source + ", which no longer exists"
 	}
 	for _, name := range ia.toc_file_names() {
 		if ia.TOCMap[name].Ignored {

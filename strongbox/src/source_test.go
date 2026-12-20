@@ -47,17 +47,28 @@ func Test_GithubAPI_ParseURL(t *testing.T) {
 		"https://github.com/Aviana/HealComm/",
 		"http://github.com/Aviana/HealComm",
 		"github.com/Aviana/HealComm",
-		"https://user:pass@github.com/Aviana/HealComm",
 		"https://github.com/Aviana/HealComm?foo=bar",
 		"https://github.com/Aviana/HealComm#anchor",
 		"https://github.com/Aviana/HealComm/releases/tag/2.04",
 		"https://www.github.com/Aviana/HealComm",
+		"https://github.com/Aviana/HealComm.git",
 	} {
 		actual, ok := (&GithubAPI{}).ParseURL(given)
 		assert.True(t, ok, given)
 		assert.Equal(t, expected, actual, given)
 	}
-	for _, given := range []string{"", "https://github.com", "https://github.com/Aviana", "https://gitlab.com/a/b"} {
+	for _, given := range []string{
+		"", "https://github.com", "https://github.com/Aviana", "https://gitlab.com/a/b",
+		"https://user:pass@github.com/Aviana/HealComm",
+		"https://github.com:8443/Aviana/HealComm",
+		"https://github.com/owner/repo%3Fx=1",
+		"https://github.com/owner/repo%2Fx",
+		"https://github.com/../../user/x",
+		"https://github.com/owner/..",
+		"https://github.com/-owner/repo",
+		"https://github.com/owner/re%20po",
+		"ftp://github.com/Aviana/HealComm",
+	} {
 		_, ok := (&GithubAPI{}).ParseURL(given)
 		assert.False(t, ok, given)
 	}
@@ -71,7 +82,7 @@ func Test_GitlabAPI_ParseURL(t *testing.T) {
 		"http://gitlab.com/woblight/nitro",
 		"https://www.gitlab.com/woblight/nitro",
 		"https://gitlab.com/woblight/nitro/-/releases",
-		"https://user:pass@gitlab.com/woblight/nitro?foo=bar#baz",
+		"https://gitlab.com/woblight/nitro?foo=bar#baz",
 	} {
 		actual, ok := (&GitlabAPI{}).ParseURL(given)
 		assert.True(t, ok, given)
@@ -85,7 +96,14 @@ func Test_GitlabAPI_ParseURL(t *testing.T) {
 	assert.True(t, ok)
 	assert.Equal(t, "group/subgroup/project", actual)
 
-	for _, given := range []string{"https://gitlab.com/", "https://gitlab.com/foo"} {
+	for _, given := range []string{
+		"https://gitlab.com/", "https://gitlab.com/foo",
+		"https://user:pass@gitlab.com/woblight/nitro",
+		"https://gitlab.com/woblight/%2E%2E/x",
+		"https://gitlab.com/woblight/.nitro",
+		"https://gitlab.com/woblight/nitro%3Fx",
+		"http://example.org/woblight/nitro",
+	} {
 		_, ok := (&GitlabAPI{}).ParseURL(given)
 		assert.False(t, ok, given)
 	}
@@ -113,6 +131,9 @@ func Test_WowinterfaceAPI_ParseURL(t *testing.T) {
 		"https://www.wowinterface.com/downloads/dlfile8882-BetterBags.html",
 		"https://www.wowinterface.com/forums/",
 		"https://example.org/downloads/info8882",
+		"https://www.wowinterface.com/downloads/info0",
+		"https://www.wowinterface.com/downloads/info12345678901",
+		"https://user@www.wowinterface.com/downloads/info8882",
 	} {
 		_, ok := (&WowinterfaceAPI{}).ParseURL(given)
 		assert.False(t, ok, given)
@@ -130,6 +151,8 @@ func Test_ParseAddonURL(t *testing.T) {
 		{"//github.com/Aviana/HealComm/releases", SOURCE_GITHUB, "Aviana/HealComm"},
 		{"https://gitlab.com/woblight/nitro", SOURCE_GITLAB, "woblight/nitro"},
 		{"https://www.wowinterface.com/downloads/info8882-Name.html", SOURCE_WOWI, "8882"},
+		{"http://github.com/owner/repo", SOURCE_GITHUB, "owner/repo"},
+		{"https://github.com/owner/repo?tab=readme#install", SOURCE_GITHUB, "owner/repo"},
 	}
 	for _, c := range cases {
 		source, source_id, err := ParseAddonURL(c.given)
@@ -137,7 +160,8 @@ func Test_ParseAddonURL(t *testing.T) {
 		assert.Equal(t, c.source, source, c.given)
 		assert.Equal(t, c.source_id, source_id, c.given)
 	}
-	for _, given := range []string{"", "   ", "foo", "123", "https://", "https://foo.com", "https://www.curseforge.com/wow/addons/x", "https://www.tukui.org/addons.php?id=1"} {
+	for _, given := range []string{"", "   ", "foo", "123", "https://", "https://foo.com", "https://www.curseforge.com/wow/addons/x", "https://www.tukui.org/addons.php?id=1",
+		"https://user@github.com/owner/repo", "https://github.com/owner/repo%3Fx=1"} {
 		_, _, err := ParseAddonURL(given)
 		assert.Error(t, err, given)
 	}
@@ -227,13 +251,6 @@ func Test_GithubAPI__rate_limited(t *testing.T) {
 	assert.ErrorContains(t, err, "request quota")
 	_, err = (&GithubAPI{}).FindAddon(app, "a/b")
 	assert.ErrorContains(t, err, "request quota")
-}
-
-func Test_GithubAPI__token(t *testing.T) {
-	t.Setenv("GITHUB_TOKEN", "secret")
-	assert.Equal(t, "Bearer secret", github_headers()["Authorization"])
-	t.Setenv("GITHUB_TOKEN", "")
-	assert.NotContains(t, github_headers(), "Authorization")
 }
 
 // a single unhinted zip takes the addon's known game tracks, several do not.
@@ -490,4 +507,62 @@ func Test_known_game_tracks(t *testing.T) {
 	assert.Equal(t, mapset.NewSet(GAMETRACK_CLASSIC_TBC), known_game_tracks(a))
 	a.CatalogueAddon = &CatalogueAddon{GameTrackIDList: []GameTrackID{GAMETRACK_RETAIL, GAMETRACK_CLASSIC}}
 	assert.Equal(t, mapset.NewSet(GAMETRACK_RETAIL, GAMETRACK_CLASSIC), known_game_tracks(a))
+}
+
+// no request is made for a source ID that fails its grammar.
+func Test_sources__invalid_source_id_refused(t *testing.T) {
+	for _, source := range SOURCE_ORDER {
+		host := SOURCE_MAP[source]
+		for _, given := range []string{"../../user", "a/b?x=1", "12&x=1", ""} {
+			app, ft := host_app(t, map[string]http_utils.Fixture{})
+			_, err := host.FindAddon(app, given)
+			assert.ErrorIs(t, err, ErrInvalidInput, "%s %q", source, given)
+			_, err = host.ExpandSummary(app, ExpandRequest{SourceID: given})
+			assert.ErrorIs(t, err, ErrInvalidInput, "%s %q", source, given)
+			assert.Empty(t, ft.Requested(), "%s %q", source, given)
+		}
+	}
+}
+
+// an addon described by a host's response is checked like a catalogue entry.
+func Test_GitlabAPI_FindAddon__response_checked(t *testing.T) {
+	for _, edit := range []func(m map[string]any){
+		func(m map[string]any) { m["path_with_namespace"] = "woblight/../x" },
+		func(m map[string]any) { m["web_url"] = "https://example.org/woblight/nitro" },
+		func(m map[string]any) { m["name"] = "Nitro\u0007" },
+	} {
+		routes := gitlab_routes(t)
+		tree := []map[string]any{{"id": "abc", "name": "Nitro.toc", "type": "blob", "path": "Nitro.toc"}}
+		routes["https://gitlab.com/api/v4/projects/woblight%2Fnitro/repository/tree"] = json_fixture(t, tree)
+		blob := map[string]any{"content": base64.StdEncoding.EncodeToString([]byte("## Interface: 90005\n## Title: Nitro\n"))}
+		routes["https://gitlab.com/api/v4/projects/woblight%2Fnitro/repository/blobs/abc"] = json_fixture(t, blob)
+		project := map[string]any{}
+		assert.NoError(t, json.Unmarshal(test_fixture_bytes("v7/gitlab-repo--woblight-nitro.json"), &project))
+		edit(project)
+		routes["https://gitlab.com/api/v4/projects/woblight%2Fnitro"] = json_fixture(t, project)
+		app, _ := host_app(t, routes)
+		_, err := (&GitlabAPI{}).FindAddon(app, "woblight/nitro")
+		assert.ErrorIs(t, err, ErrInvalidInput)
+	}
+}
+
+// the canonical source ID is taken from a release's page only when that page is on
+// github.com and names a valid repository; otherwise the requested source ID is kept.
+func Test_GithubAPI_FindAddon__response_checked(t *testing.T) {
+	for _, html_url := range []string{
+		"https://example.org/evil/repo/releases/tag/1.0",
+		"https://github.com/../etc/releases/tag/1.0",
+		"https://github.com/-bad-/repo/releases/tag/1.0",
+	} {
+		releases := []map[string]any{{
+			"name": "1.0", "tag_name": "1.0", "html_url": html_url, "published_at": "2021-06-01T00:00:00Z",
+			"assets": []map[string]any{{"name": "EveryAddon-1.0-retail.zip", "state": "uploaded", "content_type": "application/zip",
+				"browser_download_url": "https://github.com/owner/repo/releases/download/1.0/EveryAddon-1.0-retail.zip"}},
+		}}
+		app, _ := host_app(t, map[string]http_utils.Fixture{github_release_list_url("owner/repo"): json_fixture(t, releases)})
+		actual, err := (&GithubAPI{}).FindAddon(app, "owner/repo")
+		assert.NoError(t, err, html_url)
+		assert.Equal(t, FlexString("owner/repo"), actual.SourceID, html_url)
+		assert.Equal(t, "https://github.com/owner/repo", actual.URL, html_url)
+	}
 }

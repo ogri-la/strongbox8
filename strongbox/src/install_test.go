@@ -9,8 +9,12 @@ import (
 	"archive/zip"
 	"bw/core"
 	"bw/http_utils"
+	"hash/crc32"
+	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -288,9 +292,44 @@ func Test_install_zip__invalid_zip(t *testing.T) {
 // a failed extraction writes no nfo data.
 func Test_install_zip__extraction_fails(t *testing.T) {
 	ad := test_addons_dir(t)
-	os.MkdirAll(filepath.Join(ad.Path, "EveryAddon", "EveryAddon.lua"), 0o755) // a directory where a file goes
-	err := install_spec(t, ad, test_addon_spec{DirList: []string{"EveryAddon"}}, InstallOpts{})
+	err := install_zip(ad, catalogue_target(ad, test_addon_spec{DirList: []string{"EveryAddon"}}), lying_zip(t), InstallOpts{})
+	assert.ErrorContains(t, err, "failed to extract")
+	assert.NoFileExists(t, nfo_path(filepath.Join(ad.Path, "EveryAddon")))
+}
+
+// a zip declaring more than strongbox unpacks is refused before anything is written.
+func Test_install_zip__declared_size_too_large(t *testing.T) {
+	ad := test_addons_dir(t)
+	zip_path := filepath.Join(t.TempDir(), "large.zip")
+	fh, err := os.Create(zip_path)
+	assert.NoError(t, err)
+	zw := zip.NewWriter(fh)
+	toc, _ := zw.Create("EveryAddon/EveryAddon.toc")
+	toc.Write([]byte("## Title: EveryAddon\n"))
+	body := []byte("x")
+	w, err := zw.CreateRaw(&zip.FileHeader{
+		Name:               "EveryAddon/big.bin",
+		Method:             zip.Store,
+		CRC32:              crc32.ChecksumIEEE(body),
+		CompressedSize64:   uint64(len(body)),
+		UncompressedSize64: 2 << 30,
+	})
+	assert.NoError(t, err)
+	w.Write(body)
+	assert.NoError(t, zw.Close())
+	fh.Close()
+
+	err = install_zip(ad, catalogue_target(ad, test_addon_spec{DirList: []string{"EveryAddon"}}), zip_path, InstallOpts{})
 	assert.Error(t, err)
+	assert.NoDirExists(t, filepath.Join(ad.Path, "EveryAddon"))
+}
+
+// a directory where the zip writes a file is found before extraction.
+func Test_install_zip__dir_in_the_way(t *testing.T) {
+	ad := test_addons_dir(t)
+	os.MkdirAll(filepath.Join(ad.Path, "EveryAddon", "EveryAddon.lua"), 0o755)
+	err := install_spec(t, ad, test_addon_spec{DirList: []string{"EveryAddon"}}, InstallOpts{})
+	assert.ErrorContains(t, err, "EveryAddon/EveryAddon.lua is not a regular file")
 	assert.NoFileExists(t, nfo_path(filepath.Join(ad.Path, "EveryAddon")))
 }
 
@@ -448,6 +487,11 @@ func Test_InstallAddonFromZip(t *testing.T) {
 	zipfile := zip_of(t, test_addon_spec{DirList: []string{"EveryAddon"}})
 	assert.NoError(t, InstallAddonFromZip(app, zipfile))
 	assert.FileExists(t, zipfile, "the user's zip is never deleted")
+
+	refused := filepath.Join(t.TempDir(), "refused.zip")
+	test_write_zip(t, refused, test_file_tree{"loose.lua": "x"})
+	assert.Error(t, InstallAddonFromZip(app, refused))
+	assert.FileExists(t, refused, "the user's zip is kept when its install is refused")
 
 	top, _ := read_nfo(t, MakeAddonsDir(path), "EveryAddon").Top()
 	assert.Regexp(t, `^everyaddon-[0-9a-f]{8}$`, top.GroupID)
@@ -831,4 +875,77 @@ func Test_remove_addon__malicious_dir_name(t *testing.T) {
 	err := remove_addon(a, ad)
 	assert.ErrorContains(t, err, outside)
 	assert.DirExists(t, outside)
+}
+
+// an update may turn a directory of the previous version into a file, and a file into a
+// directory: the previous version is removed first.
+func Test_install_zip__update_changes_file_types(t *testing.T) {
+	ad := test_addons_dir(t)
+	spec := test_addon_spec{DirList: []string{"EveryAddon"}, Version: "0.1"}
+	assert.NoError(t, install_spec(t, ad, spec, InstallOpts{}))
+	os.MkdirAll(filepath.Join(ad.Path, "EveryAddon", "Data"), 0o755)
+	os.WriteFile(filepath.Join(ad.Path, "EveryAddon", "Data", "x.lua"), []byte("x"), 0o644)
+	os.WriteFile(filepath.Join(ad.Path, "EveryAddon", "Media"), []byte("x"), 0o644)
+
+	zip_path := filepath.Join(t.TempDir(), "everyaddon--1-0.zip")
+	tree := test_addon_tree(test_addon_spec{DirList: []string{"EveryAddon"}, Version: "1.0"})
+	tree["EveryAddon/Data"] = "now a file"
+	tree["EveryAddon/Media/a.tga"] = "now a directory"
+	test_write_zip(t, zip_path, tree)
+
+	update := test_addon_spec{DirList: []string{"EveryAddon"}, Version: "1.0"}
+	assert.NoError(t, install_zip(ad, catalogue_target(ad, update), zip_path, InstallOpts{}))
+	actual, _ := os.ReadFile(filepath.Join(ad.Path, "EveryAddon", "Data"))
+	assert.Equal(t, "now a file", string(actual))
+	assert.FileExists(t, filepath.Join(ad.Path, "EveryAddon", "Media", "a.tga"))
+}
+
+// an update whose nfo data could not be written is refused before the installed version
+// is removed.
+func Test_install_zip__invalid_nfo_data_refused_first(t *testing.T) {
+	ad := test_addons_dir(t)
+	assert.NoError(t, install_spec(t, ad, test_addon_spec{DirList: []string{"EveryAddon"}}, InstallOpts{}))
+
+	given := test_addon_spec{DirList: []string{"EveryAddon"}, Version: strings.Repeat("1", 129)}
+	err := install_spec(t, ad, given, InstallOpts{})
+	assert.ErrorContains(t, err, "refusing to install")
+
+	top, _ := read_nfo(t, ad, "EveryAddon").Top()
+	expected := "1.2.3"
+	actual := top.InstalledVersion
+	assert.Equal(t, expected, actual)
+}
+
+// a directory entry recorded without a trailing slash is still a directory when the
+// install is checked, so a file in its way is found before anything is removed.
+func Test_install_zip__dir_entry_without_slash(t *testing.T) {
+	ad := test_addons_dir(t)
+	assert.NoError(t, install_spec(t, ad, test_addon_spec{DirList: []string{"EveryAddon"}}, InstallOpts{}))
+	assert.NoError(t, os.WriteFile(filepath.Join(ad.Path, "Shared"), []byte("x"), 0o644))
+	toc_path := filepath.Join(ad.Path, "EveryAddon", "EveryAddon.toc")
+	before, _ := os.ReadFile(toc_path)
+
+	given := test_addon_spec{DirList: []string{"EveryAddon"}, Version: "2.0"}
+	zip_path := filepath.Join(t.TempDir(), "x.zip")
+	out, err := os.Create(zip_path)
+	assert.NoError(t, err)
+	w := zip.NewWriter(out)
+	dir_header := &zip.FileHeader{Name: "Shared"}
+	dir_header.SetMode(fs.ModeDir | 0o755)
+	_, err = w.CreateHeader(dir_header)
+	assert.NoError(t, err)
+	tree := test_addon_tree(given)
+	tree["Shared/Shared.toc"] = "## Interface: 100000\n"
+	for _, name := range slices.Sorted(maps.Keys(tree)) {
+		fw, err := w.Create(name)
+		assert.NoError(t, err)
+		fw.Write([]byte(tree[name]))
+	}
+	assert.NoError(t, w.Close())
+	assert.NoError(t, out.Close())
+
+	err = install_zip(ad, catalogue_target(ad, given), zip_path, InstallOpts{})
+	assert.ErrorContains(t, err, "Shared is not a directory")
+	actual, _ := os.ReadFile(toc_path)
+	assert.Equal(t, string(before), string(actual), "the previous version is kept")
 }

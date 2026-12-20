@@ -4,6 +4,7 @@ import (
 	"bw/core"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -120,11 +121,13 @@ func find_toc_files(addon_path PathToAddon) ([]PathToFile, error) {
 }
 
 // returns the key+vals of the given `toc_contents`, lowercased.
+// the contents are made valid UTF-8 first: each run of invalid bytes becomes one U+FFFD.
 // only '##' comment rows carry data. a '# ##' row is a commented-out value and its key
 // is prefixed with a '#' to keep it distinct.
 // rows without a value are skipped.
 // clj: `toc.clj/parse-toc-file`
 func parse_toc_file(toc_contents string) map[string]string {
+	toc_contents = strings.ToValidUTF8(toc_contents, "\uFFFD")
 	is_comment := func(row string) bool {
 		return strings.HasPrefix(row, "##")
 	}
@@ -260,10 +263,10 @@ func coerce_toc_data(kvs map[string]string, file_path PathToFile) TOC {
 		game_track_id = GuessGameTrack(strings.ToLower(matches[2]))
 	}
 
-	toc.URL = "file://" + file_path         // "file:///path/to/addon/dir/AdiBags/AdiBags_TBC.toc"
-	toc.FileName = file_name                // "AdiBags_TBC.toc"
-	toc.DirName = addon_dir                 // "AdiBags" in "/path/to/addon/dir/Adibags/AdiBags_TBC.toc"
-	toc.FileNameGameTrackID = game_track_id // "classic-tbc" guessed from "AdiBags_TBC.toc"
+	toc.URL = (&url.URL{Scheme: "file", Path: file_path}).String() // "file:///path/to/addon/dir/AdiBags/AdiBags_TBC.toc"
+	toc.FileName = file_name                                       // "AdiBags_TBC.toc"
+	toc.DirName = addon_dir                                        // "AdiBags" in "/path/to/addon/dir/Adibags/AdiBags_TBC.toc"
+	toc.FileNameGameTrackID = game_track_id                        // "classic-tbc" guessed from "AdiBags_TBC.toc"
 
 	// ---
 
@@ -284,8 +287,8 @@ func coerce_toc_data(kvs map[string]string, file_path PathToFile) TOC {
 
 	source_map_list := []SourceMap{}
 	x_wowi_id, has_x_wowi_id := kvs["x-wowi-id"]
-	if has_x_wowi_id && !NUMERIC_REGEX.MatchString(x_wowi_id) {
-		slog.Debug("ignoring non-numeric 'X-WoWI-ID'", "dir-name", toc.DirName, "x-wowi-id", x_wowi_id)
+	if has_x_wowi_id && valid_source_id(SOURCE_WOWI, x_wowi_id) != nil {
+		slog.Debug("ignoring invalid 'X-WoWI-ID'", "dir-name", toc.DirName, "x-wowi-id", x_wowi_id)
 		has_x_wowi_id = false
 	}
 	if has_x_wowi_id {

@@ -4,6 +4,7 @@ import (
 	"bw/core"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -61,8 +62,8 @@ func (ad AddonsDir) ItemMap() map[string]string {
 	return map[string]string{
 		"selected":           map[bool]string{true: "true", false: ""}[ad.selected],
 		"available":          map[bool]string{true: "", false: "unavailable"}[ad.available],
-		core.ITEM_FIELD_NAME: ad.Path,             // "/path/to/addons/dir"
-		core.ITEM_FIELD_URL:  "file://" + ad.Path, // "file:///path/to/addons/dir"
+		core.ITEM_FIELD_NAME: ad.Path,                                            // "/path/to/addons/dir"
+		core.ITEM_FIELD_URL:  (&url.URL{Scheme: "file", Path: ad.Path}).String(), // "file:///path/to/addons/dir"
 		"GameTrackID":        string(ad.GameTrackID),
 		"Strict":             strconv.FormatBool(ad.Strict),
 	}
@@ -277,9 +278,12 @@ func apply_settings(app *core.App, fn func(Settings) Settings) Settings {
 }
 
 // adds an addons dir at `path` and selects it, then saves the settings.
-// returns an error when `path` is not a directory. a path that is already an addons dir
-// is selected.
+// returns an error when `path` is not absolute or not a directory. a path that is already
+// an addons dir is selected.
 func AddAddonsDir(app *core.App, path PathToDir) error {
+	if !filepath.IsAbs(path) {
+		return fmt.Errorf("not an absolute path: %s", path)
+	}
 	if !core.DirExists(path) {
 		return fmt.Errorf("not a directory: %s", path)
 	}

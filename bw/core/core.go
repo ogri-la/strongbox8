@@ -197,6 +197,9 @@ type App struct {
 	// shared HTTP client for persistent connections.
 	// see `bw.http_utils.Request`
 	HTTPClient *http.Client
+
+	egress_policy *http_utils.EgressPolicy // where the app's requests may go, see `AllowHosts`
+	egress        *http_utils.Egress       // the transport enforcing `egress_policy`
 }
 
 // todo: NewApp => MakeApp
@@ -210,14 +213,21 @@ func NewApp() *App {
 		TypeMap:          map[reflect.Type][]Service{},
 		Menu:             []Menu{},
 		Downloader:       &HTTPDownloader{},
-		HTTPClient:       &http.Client{},
 		update_chan:      make(chan StateUpdate, 100),
 		atomic:           &sync.Mutex{},
 		jobs:             new_job_store(),
 	}
 	app.state.Store(&state)
+
+	// requests pass through the cache, which follows redirects, then the egress policy.
+	// the client follows no redirect itself, so none can skip the policy.
 	// caching is off until `SetDataDir` says where the cache lives.
-	app.HTTPClient.Transport = &http_utils.FileCachingRequest{}
+	app.egress_policy = http_utils.NewEgressPolicy()
+	app.egress = &http_utils.Egress{Policy: app.egress_policy, Next: http_utils.DefaultTransport()}
+	app.HTTPClient = &http.Client{
+		Transport:     &http_utils.FileCachingRequest{Next: app.egress, Allow: app.egress_policy.Check},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
 	return &app
 }
 
@@ -804,8 +814,26 @@ func (app *App) DataDir() string {
 	return app.State().GetKeyVal("app.data-dir")
 }
 
+// allows the app's requests to each of `host_list`. requests to any other host fail.
+// see `http_utils.EgressPolicy`.
+func (app *App) AllowHosts(host_list ...string) {
+	app.egress_policy.AllowHosts(host_list...)
+}
+
+// sends `header: value` with every request to `host`, and to no other host.
+// panics when `host` already has a credential: credentials are registered once, at startup.
+func (app *App) SetCredential(host string, header string, value string) {
+	app.egress_policy.SetCredential(host, header, value)
+}
+
+// replaces what makes the app's real requests with `network`, keeping the cache, the
+// redirect handling and the egress policy in front of it. used by tests.
+func (app *App) SetNetwork(network http.RoundTripper) {
+	app.egress.Next = network
+}
+
 // sets the app's data directory and keeps the HTTP cache in its `cache` subdirectory,
-// deleting cache entries that have expired.
+// readable only by the user, deleting cache entries that have expired.
 // a transport replaced with something other than a `FileCachingRequest`, as in tests, is
 // left alone.
 func (app *App) SetDataDir(data_dir string) {
@@ -815,6 +843,9 @@ func (app *App) SetDataDir(data_dir string) {
 		return
 	}
 	caching.Dir = filepath.Join(data_dir, "cache")
+	if err := http_utils.SecureCacheDir(caching.Dir); err != nil {
+		slog.Warn("failed to make HTTP cache private", "cache-dir", caching.Dir, "error", err)
+	}
 	pruned, err := http_utils.PruneCache(caching.Dir, http_utils.DEFAULT_CACHE_MAX_AGE, time.Now())
 	if err != nil {
 		slog.Warn("failed to prune HTTP cache", "cache-dir", caching.Dir, "error", err)

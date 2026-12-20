@@ -76,7 +76,14 @@ Addon directories whose nfo data share a group ID SHALL be shown as one addon. T
 
 ### Requirement: Addons are ignored implicitly
 
-An addon SHALL be implicitly ignored when any of its directories contains a `.git`, `.hg` or `.svn` directory, or when any of its `.toc` files has a `Version` containing `@project-version@`, unless its nfo data explicitly sets ignore to false. An ignored member SHALL make its whole group ignored.
+An addon SHALL be implicitly ignored when:
+
+- any of its directories contains a `.git`, `.hg` or `.svn` directory; or
+- any of its `.toc` files has a `Version` containing `@project-version@`; or
+- the nfo object describing any of its directories is a legacy-host nfo object, naming a host that no longer exists; or
+- any of its directories has an nfo file that is invalid.
+
+The first three conditions SHALL NOT apply when its nfo data explicitly sets ignore to false; an invalid nfo file cannot set it. An ignored member SHALL make its whole group ignored. The reason an addon is ignored SHALL be logged at DEBUG when the addons dir is loaded, an invalid nfo file additionally at WARN, and SHALL be included in the addon's inspection report.
 
 #### Scenario: Git checkout without nfo
 
@@ -97,6 +104,21 @@ An addon SHALL be implicitly ignored when any of its directories contains a `.gi
 
 - **WHEN** one of two directories in a group is ignored
 - **THEN** the group's addon is ignored
+
+#### Scenario: Host that no longer exists
+
+- **WHEN** an addon's nfo object names `tukui-classic-tbc`
+- **THEN** the addon is ignored, the reason naming the host
+
+#### Scenario: Legacy addon explicitly un-ignored
+
+- **WHEN** an addon's nfo data is a grouping-only object with `ignore?` false, written when the user stopped ignoring a CurseForge addon
+- **THEN** the addon is not ignored
+
+#### Scenario: Invalid nfo file
+
+- **WHEN** an addon's nfo file is not valid JSON
+- **THEN** the addon is ignored, the reason naming the file
 
 ### Requirement: Installed addons have stable identities
 

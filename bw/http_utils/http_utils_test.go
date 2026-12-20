@@ -109,7 +109,7 @@ func TestFileCachingRequest__fresh_entry_hits(t *testing.T) {
 	client := &http.Client{Transport: &FileCachingRequest{Dir: t.TempDir(), Now: func() time.Time { return now }}}
 
 	for range 2 {
-		resp, err := Download(client, srv.URL+"/thing", nil)
+		resp, err := Download(client, srv.URL+"/thing", nil, TEST_MAX)
 		assert.NoError(t, err)
 		assert.Equal(t, "hello", resp.Text)
 	}
@@ -122,11 +122,11 @@ func TestFileCachingRequest__expired_entry_misses(t *testing.T) {
 	x := &FileCachingRequest{Dir: t.TempDir(), Now: func() time.Time { return now }}
 	client := &http.Client{Transport: x}
 
-	_, err := Download(client, srv.URL+"/thing", nil)
+	_, err := Download(client, srv.URL+"/thing", nil, TEST_MAX)
 	assert.NoError(t, err)
 
 	now = now.Add(2 * time.Hour)
-	_, err = Download(client, srv.URL+"/thing", nil)
+	_, err = Download(client, srv.URL+"/thing", nil, TEST_MAX)
 	assert.NoError(t, err)
 
 	assert.Equal(t, int32(2), count.Load())
@@ -142,18 +142,18 @@ func TestFileCachingRequest__expired_entry_replaced(t *testing.T) {
 	now := time.Now()
 	client := &http.Client{Transport: &FileCachingRequest{Dir: t.TempDir(), Now: func() time.Time { return now }}}
 
-	_, err := Download(client, srv.URL+"/thing", nil)
+	_, err := Download(client, srv.URL+"/thing", nil, TEST_MAX)
 	assert.NoError(t, err)
 
 	body = "hello again"
 	now = now.Add(2 * time.Hour)
-	actual, err := Download(client, srv.URL+"/thing", nil)
+	actual, err := Download(client, srv.URL+"/thing", nil, TEST_MAX)
 	assert.NoError(t, err)
 	assert.Equal(t, "hello again", actual.Text)
 
 	// fresh again, the replaced entry is served from the cache
 	body = "not requested"
-	actual, err = Download(client, srv.URL+"/thing", nil)
+	actual, err = Download(client, srv.URL+"/thing", nil, TEST_MAX)
 	assert.NoError(t, err)
 	assert.Equal(t, "hello again", actual.Text)
 }
@@ -164,7 +164,7 @@ func TestFileCachingRequest__non_2xx_not_cached(t *testing.T) {
 	client := &http.Client{Transport: &FileCachingRequest{Dir: dir}}
 
 	for range 2 {
-		resp, err := Download(client, srv.URL+"/thing", nil)
+		resp, err := Download(client, srv.URL+"/thing", nil, TEST_MAX)
 		assert.NoError(t, err)
 		assert.Equal(t, 500, resp.StatusCode)
 	}
@@ -201,7 +201,7 @@ func TestDownloadFile(t *testing.T) {
 	dest := filepath.Join(dir, "addon.zip")
 	client := &http.Client{Transport: &FileCachingRequest{Dir: filepath.Join(dir, "cache")}}
 
-	err := DownloadFile(client, srv.URL+"/addon.zip", dest, nil)
+	err := DownloadFile(client, srv.URL+"/addon.zip", dest, nil, TEST_MAX)
 	assert.NoError(t, err)
 
 	actual, _ := os.ReadFile(dest)
@@ -217,7 +217,7 @@ func TestDownloadFile__not_found_creates_nothing(t *testing.T) {
 	dir := t.TempDir()
 	dest := filepath.Join(dir, "addon.zip")
 
-	err := DownloadFile(&http.Client{}, srv.URL+"/addon.zip", dest, nil)
+	err := DownloadFile(&http.Client{}, srv.URL+"/addon.zip", dest, nil, TEST_MAX)
 	assert.Error(t, err)
 	entries, _ := os.ReadDir(dir)
 	assert.Empty(t, entries)
@@ -236,7 +236,7 @@ func TestDownloadFile__failure_preserves_existing(t *testing.T) {
 	dest := filepath.Join(dir, "catalogue.json")
 	os.WriteFile(dest, []byte("previous"), 0o644)
 
-	err := DownloadFile(&http.Client{}, srv.URL+"/catalogue.json", dest, nil)
+	err := DownloadFile(&http.Client{}, srv.URL+"/catalogue.json", dest, nil, TEST_MAX)
 	assert.Error(t, err)
 	actual, _ := os.ReadFile(dest)
 	assert.Equal(t, "previous", string(actual))
@@ -255,7 +255,7 @@ func TestUserAgent(t *testing.T) {
 	defer func() { user_agent = prev }()
 	SetUserAgent("strongbox", "8.0.0", "https://github.com/ogri-la/strongbox")
 
-	Download(&http.Client{}, srv.URL, nil)
+	Download(&http.Client{}, srv.URL, nil, TEST_MAX)
 	assert.Equal(t, "strongbox/8.0.0 (https://github.com/ogri-la/strongbox)", actual)
 }
 
@@ -265,16 +265,16 @@ func TestFixtureTransport(t *testing.T) {
 	})
 	client := &http.Client{Transport: ft}
 
-	resp, err := Download(client, "https://example.org/a", nil)
+	resp, err := Download(client, "https://example.org/a", nil, TEST_MAX)
 	assert.NoError(t, err)
 	assert.Equal(t, "a", resp.Text)
 
-	_, err = Download(client, "https://example.org/b", nil)
+	_, err = Download(client, "https://example.org/b", nil, TEST_MAX)
 	assert.Error(t, err)
 	assert.Equal(t, []string{"https://example.org/b"}, ft.Unrouted())
 
 	ft.Set("https://example.org/b", Fixture{Status: 404})
-	resp, err = Download(client, "https://example.org/b", nil)
+	resp, err = Download(client, "https://example.org/b", nil, TEST_MAX)
 	assert.NoError(t, err)
 	assert.Equal(t, 404, resp.StatusCode)
 	assert.Equal(t, []string{"https://example.org/a", "https://example.org/b", "https://example.org/b"}, ft.Requested())

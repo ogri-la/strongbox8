@@ -3,6 +3,7 @@ package ui
 import (
 	"bw/core"
 	"bytes"
+	"fmt"
 	"log/slog"
 	"os"
 	"sync"
@@ -44,6 +45,19 @@ func Test_gui_live(t *testing.T) {
 
 	gui.AddTab("everything", func(core.Result) bool { return true })
 	tab := gui.GetTab("everything")
+
+	t.Run("the theme editor is loaded only when it is built in", func(t *testing.T) {
+		var actual string
+		gui.TkSync(func() {
+			// unsafe: the script is a constant.
+			actual, _ = tk.MainInterp().UnsafeEvalAsString("namespace exists ::theme_editor")
+		})
+		expected := "0"
+		if THEME_EDITOR_BUILT_IN {
+			expected = "1"
+		}
+		assert.Equal(t, expected, actual)
+	})
 
 	t.Run("form widgets render, fill and submit", func(t *testing.T) {
 		selected := &core.Result{ID: "selected-1"}
@@ -128,11 +142,8 @@ func Test_gui_live(t *testing.T) {
 		background_and_foreground := func() (string, string) {
 			var bg, fg string
 			gui.TkSync(func() {
-				fkey := tab.ItemFkeyIndex["busy-item"]
-				out, _ := tk.MainInterp().EvalAsString(tab.table_widj.Tablelist.Id() + " rowcget " + fkey + " -foreground")
-				fg = out
-				out, _ = tk.MainInterp().EvalAsString(tab.table_widj.Tablelist.Id() + " rowcget " + fkey + " -background")
-				bg = out
+				fg = tab.RowOption("busy-item", "-foreground")
+				bg = tab.RowOption("busy-item", "-background")
 			})
 			return bg, fg
 		}
@@ -274,6 +285,121 @@ func Test_gui_live(t *testing.T) {
 
 	t.Run("column fitting", func(t *testing.T) {
 		column_fitting_subtests(t, app, gui)
+	})
+
+	t.Run("text from results is shown and never evaluated", func(t *testing.T) {
+		text_safety_subtests(t, app, gui)
+	})
+}
+
+// text that changes the meaning of a Tcl script when placed in it without escaping.
+var script_payloads = []string{
+	`x}} ; set ::pwned 1 ;#`,
+	`[set ::pwned 1]`,
+	`[exec true]`,
+	"line one\nline two",
+	`$::env(HOME)`,
+	`{`,
+	`"`,
+	`\`,
+	`-name`,
+	`%W`,
+	`a} ; b {c`,
+	"emoji \U0001F600",
+}
+
+// fails when the Tcl variable `::pwned` exists, which a payload sets when it is evaluated.
+func check_not_evaluated(t *testing.T, gui *GUIUI, label string) {
+	t.Helper()
+	var pwned bool
+	gui.TkSync(func() {
+		// unsafe: the script is a constant.
+		pwned, _ = tk.MainInterp().UnsafeEvalAsBool("info exists ::pwned")
+	})
+	assert.False(t, pwned, "%s: a value was evaluated as script", label)
+}
+
+func text_safety_subtests(t *testing.T, app *core.App, gui *GUIUI) {
+	ns := core.MakeNS(fitting_ns_major, "text-safety", "item")
+	gui.AddTab("text-safety", func(r core.Result) bool { return r.NS == ns })
+	tab := gui.GetTab("text-safety")
+	tab.SetColumnAttrs(fitting_columns())
+
+	t.Run("rows show payloads in names and descriptions, when inserted and when redrawn", func(t *testing.T) {
+		for i, p := range script_payloads {
+			id := fmt.Sprintf("text-safety-%d", i)
+			app.AddReplaceResults(core.MakeResult(ns, fitting_item{Name: p, Version: "1", Desc: p}, id)).Wait()
+			gui.WaitForIdle()
+			check_not_evaluated(t, gui, "insert "+p)
+			gui.TkSync(func() {
+				assert.Equal(t, p, tab.RowCell(id, core.ITEM_FIELD_NAME))
+				assert.Equal(t, p, tab.RowCell(id, core.ITEM_FIELD_DESC))
+			})
+
+			app.UpdateResult(id, func(r core.Result) core.Result {
+				r.Item = fitting_item{Name: p, Version: "2", Desc: p}
+				return r
+			})
+			gui.WaitForIdle()
+			check_not_evaluated(t, gui, "redraw "+p)
+			gui.TkSync(func() {
+				assert.Equal(t, "2", tab.RowCell(id, core.ITEM_FIELD_VERSION), "the row was redrawn")
+				assert.Equal(t, p, tab.RowCell(id, core.ITEM_FIELD_NAME))
+				assert.Equal(t, p, tab.RowCell(id, core.ITEM_FIELD_DESC))
+			})
+		}
+	})
+
+	t.Run("a description that is not valid UTF-8 is shown with a replacement character", func(t *testing.T) {
+		id := "text-safety-latin-1"
+		app.AddReplaceResults(core.MakeResult(ns, fitting_item{Name: "latin-1", Version: "1", Desc: "caf\xe9"}, id)).Wait()
+		gui.WaitForIdle()
+		gui.TkSync(func() {
+			assert.Equal(t, "caf\uFFFD", tab.RowCell(id, core.ITEM_FIELD_DESC))
+		})
+
+		app.UpdateResult(id, func(r core.Result) core.Result {
+			r.Item = fitting_item{Name: "latin-1", Version: "2", Desc: "caf\xe9 \xff"}
+			return r
+		})
+		gui.WaitForIdle()
+		gui.TkSync(func() {
+			assert.Equal(t, "caf\uFFFD \uFFFD", tab.RowCell(id, core.ITEM_FIELD_DESC))
+		})
+	})
+
+	t.Run("form labels and dialog messages show payloads verbatim", func(t *testing.T) {
+		for _, p := range []string{`$::env(HOME)`, `[exec true]`, `x}} ; set ::pwned 1 ;#`} {
+			service := core.Service{
+				ID: "labels", Fn: noop_fn,
+				Interface: core.ServiceInterface{ArgDefList: []core.ArgDef{
+					{ID: "name", Label: p, Description: p, Widget: core.InputWidgetTextField},
+				}},
+			}
+			tab.OpenForm(service, nil)
+			gui.TkSync(func() {
+				field := form_field(t, tab.GUIForm, "name")
+				assert.Equal(t, p, field.label.Text())
+				assert.Equal(t, p, field.tooltip.Text())
+			})
+			tab.CloseForm()
+			check_not_evaluated(t, gui, "form "+p)
+
+			recorded := map[string]string{}
+			gui.TkSync(func() {
+				// unsafe: the scripts are constants. tk_messageBox is replaced so the dialog does not wait for a person.
+				tk.MainInterp().UnsafeEval("rename tk_messageBox ::bw_saved_messagebox; proc tk_messageBox {args} {set ::bw_messagebox_args $args; return ok}")
+				gui.ReportError(p, p+p)
+				for _, option := range []string{"-title", "-message", "-detail"} {
+					// unsafe: the script is built from constants.
+					recorded[option], _ = tk.MainInterp().UnsafeEvalAsString("dict get [lrange $::bw_messagebox_args 0 end] " + option)
+				}
+				// unsafe: the script is a constant.
+				tk.MainInterp().UnsafeEval("rename tk_messageBox {}; rename ::bw_saved_messagebox tk_messageBox")
+			})
+			assert.Equal(t, map[string]string{"-title": p, "-message": p, "-detail": p + p}, recorded)
+			check_not_evaluated(t, gui, "dialog "+p)
+		}
 	})
 }
 

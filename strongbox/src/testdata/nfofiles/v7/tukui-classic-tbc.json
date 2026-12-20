@@ -1,0 +1,15 @@
+{
+  "installed-version": "2.21",
+  "name": "elvui",
+  "group-id": "https://www.tukui.org/classic-tbc-addons.php?id=2",
+  "primary?": true,
+  "source": "tukui-classic-tbc",
+  "source-id": 2,
+  "installed-game-track": "classic-tbc",
+  "source-map-list": [
+    {
+      "source": "tukui-classic-tbc",
+      "source-id": 2
+    }
+  ]
+}

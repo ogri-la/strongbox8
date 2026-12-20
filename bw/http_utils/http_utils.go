@@ -10,6 +10,7 @@ import (
 	"context"
 	"crypto/md5"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -17,6 +18,7 @@ import (
 	"net/http"
 	"net/http/httptrace"
 	"net/http/httputil"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -64,6 +66,73 @@ func DefaultTransport() *http.Transport {
 	t.TLSHandshakeTimeout = 10 * time.Second
 	t.ResponseHeaderTimeout = 30 * time.Second
 	return t
+}
+
+// --- size caps
+
+// returned, wrapped, when a response body is larger than the caller's maximum.
+var ErrTooLarge = errors.New("response is larger than allowed")
+
+// returns `n` bytes as a size for a message: "50 MiB", "1 GiB", "1500 bytes".
+func FormatSize(n int64) string {
+	for _, unit := range []struct {
+		size int64
+		name string
+	}{{1 << 30, "GiB"}, {1 << 20, "MiB"}, {1 << 10, "KiB"}} {
+		if n >= unit.size && n%unit.size == 0 {
+			return fmt.Sprintf("%d %s", n/unit.size, unit.name)
+		}
+	}
+	return fmt.Sprintf("%d bytes", n)
+}
+
+// returns the error for a response from `raw_url` larger than `max_size` bytes.
+func too_large(raw_url string, max_size int64) error {
+	return fmt.Errorf("%w: '%s' is over %s", ErrTooLarge, raw_url, FormatSize(max_size))
+}
+
+// a context key carrying the largest response body a request accepts.
+type max_bytes_key struct{}
+
+// returns `ctx` carrying `max_size`, the largest response body the request accepts.
+func with_max_bytes(ctx context.Context, max_size int64) context.Context {
+	return context.WithValue(ctx, max_bytes_key{}, max_size)
+}
+
+// returns the largest response body the request with `ctx` accepts, and false when no
+// maximum was given.
+func max_bytes(ctx context.Context) (int64, bool) {
+	max_size, ok := ctx.Value(max_bytes_key{}).(int64)
+	return max_size, ok && max_size > 0
+}
+
+// returns an error when `resp` declares a body larger than `max_size`, without reading it.
+func check_content_length(resp *http.Response, raw_url string, max_size int64) error {
+	if resp.ContentLength > max_size {
+		return too_large(raw_url, max_size)
+	}
+	return nil
+}
+
+// returns all of `r`, reading at most `max_size`+1 bytes. more than `max_size` bytes is an error
+// wrapping `ErrTooLarge`.
+func read_capped(r io.Reader, raw_url string, max_size int64) ([]byte, error) {
+	b, err := io.ReadAll(io.LimitReader(r, max_size+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(b)) > max_size {
+		return nil, too_large(raw_url, max_size)
+	}
+	return b, nil
+}
+
+// returns an error for a maximum that is not positive: every request is bounded.
+func check_max(max_size int64) error {
+	if max_size <= 0 {
+		return fmt.Errorf("programming error: a request needs a positive maximum size, not %d", max_size)
+	}
+	return nil
 }
 
 // --- caching
@@ -155,13 +224,24 @@ func PruneCache(dir string, max_age time.Duration, now time.Time) (int, error) {
 	return pruned, nil
 }
 
+// sets the mode of the cache directory `dir` to `0o700`, so only the user can read it.
+// a missing directory is not an error: it is created private when first written.
+func SecureCacheDir(dir string) error {
+	err := os.Chmod(dir, 0o700)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	return err
+}
+
 // a `http.RoundTripper` that caches successful responses on disk for `MaxAge`.
 // set it as a `http.Client`'s transport to cache that client's requests.
 type FileCachingRequest struct {
-	Dir    string            // the cache directory. empty disables caching.
-	MaxAge time.Duration     // zero is `DEFAULT_CACHE_MAX_AGE`
-	Next   http.RoundTripper // makes the real requests. nil is `DefaultTransport()`
-	Now    func() time.Time  // nil is `time.Now`
+	Dir    string               // the cache directory. empty disables caching.
+	MaxAge time.Duration        // zero is `DEFAULT_CACHE_MAX_AGE`
+	Next   http.RoundTripper    // makes the real requests. nil is `DefaultTransport()`
+	Now    func() time.Time     // nil is `time.Now`
+	Allow  func(*url.URL) error // checks each requested URL and redirect target. nil allows all
 }
 
 func (x *FileCachingRequest) max_age() time.Duration {
@@ -196,64 +276,144 @@ func release_http_token() {
 	<-HTTPSem
 }
 
+// the most redirects followed for one request.
+const MAX_REDIRECTS = 10
+
+// returns `true` for the status codes of a redirect that is followed.
+func is_redirect(status int) bool {
+	switch status {
+	case http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther,
+		http.StatusTemporaryRedirect, http.StatusPermanentRedirect:
+		return true
+	}
+	return false
+}
+
+func (x *FileCachingRequest) allow(u *url.URL) error {
+	if x.Allow == nil {
+		return nil
+	}
+	return x.Allow(u)
+}
+
+// returns the GET request for the redirect target `target` of `req`.
+// only `Accept` and `User-Agent` are carried, so no header the caller set for one host
+// reaches another. credentials are added by the transport, per host.
+func redirect_request(req *http.Request, target *url.URL) (*http.Request, error) {
+	next_req, err := http.NewRequestWithContext(req.Context(), http.MethodGet, target.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+	for _, header := range []string{"Accept", "User-Agent"} {
+		if val := req.Header.Get(header); val != "" {
+			next_req.Header.Set(header, val)
+		}
+	}
+	return next_req, nil
+}
+
+// makes `req` through `Next`, following up to `MAX_REDIRECTS` redirects.
+// each redirect target is checked with `Allow` before it is requested.
+func (x *FileCachingRequest) follow(req *http.Request) (*http.Response, error) {
+	resp, err := x.next().RoundTrip(req)
+	for hops := 0; err == nil && is_redirect(resp.StatusCode); hops++ {
+		resp.Body.Close()
+		if hops == MAX_REDIRECTS {
+			return nil, fmt.Errorf("too many redirects: %s", req.URL.Redacted())
+		}
+		target, loc_err := resp.Location()
+		if loc_err != nil {
+			return nil, fmt.Errorf("redirected without a location: %w", loc_err)
+		}
+		if err := x.allow(target); err != nil {
+			return nil, err
+		}
+		slog.Debug("request redirected", "requested-url", req.URL.Redacted(), "redirected-to", target.Redacted())
+		next_req, req_err := redirect_request(req, target)
+		if req_err != nil {
+			return nil, req_err
+		}
+		req = next_req
+		resp, err = x.next().RoundTrip(req)
+	}
+	return resp, err
+}
+
+// writes `b` to the cache entry `path` in `dir`, readable only by the user.
+// an existing entry is replaced, whatever its mode.
+func write_cache_entry(dir string, path string, b []byte) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("failed to create cache directory: %w", err)
+	}
+	tmp, err := os.CreateTemp(dir, filepath.Base(path)+".*.part")
+	if err != nil {
+		return err
+	}
+	_, write_err := tmp.Write(b)
+	close_err := tmp.Close()
+	if err := errors.Join(write_err, close_err); err != nil {
+		os.Remove(tmp.Name())
+		return err
+	}
+	if err := os.Rename(tmp.Name(), path); err != nil {
+		os.Remove(tmp.Name())
+		return err
+	}
+	return nil
+}
+
 // serves `req` from the on-disk cache when a fresh entry exists, otherwise makes the real
 // request.
-// a redirect is followed and the final response is stored under the original cache key,
-// so a redirected file such as a `release.json` still caches.
-// error responses, non-2xx responses and requests marked with `NoCache` are never cached.
+// the URL is checked with `Allow` before the cache is read, so an entry for a URL that is
+// no longer allowed is not served.
+// redirects are followed here and the final response is stored under the original cache
+// key, so a redirected file such as a `release.json` still caches.
+// error responses, non-2xx responses, requests marked with `NoCache` and requests without a
+// maximum size are never cached. a body to cache is read within the request's maximum,
+// see `Download`, so the cache never holds more than the caller allowed.
 // a failure to write the cache is logged, not returned: the response is still usable.
 // concurrent real requests are capped at 50.
 func (x *FileCachingRequest) RoundTrip(req *http.Request) (*http.Response, error) {
-	caching := x.Dir != "" && !is_no_cache(req.Context())
+	if err := x.allow(req.URL); err != nil {
+		return nil, err
+	}
+	max_size, has_max := max_bytes(req.Context())
+	caching := x.Dir != "" && !is_no_cache(req.Context()) && has_max
 	cache_key := make_cache_key(req)           // "711f20df1f76da140218e51445a6fc47"
 	cache_path := cache_path(x.Dir, cache_key) // "/path/to/cache/711f20df1f76da140218e51445a6fc47"
 
 	if caching && !cache_expired(cache_path, x.max_age(), x.now()) {
 		cached_resp, err := read_cache_entry(x.Dir, cache_key)
 		if err == nil {
-			slog.Debug("HTTP GET cache HIT", "url", req.URL, "cache-path", cache_path)
+			slog.Debug("HTTP GET cache HIT", "url", req.URL.Redacted(), "cache-path", cache_path)
 			return cached_resp, nil
 		}
 	}
-	slog.Debug("HTTP GET cache MISS", "url", req.URL, "caching", caching)
+	slog.Debug("HTTP GET cache MISS", "url", req.URL.Redacted(), "caching", caching)
 
 	take_http_token()
 	defer release_http_token()
 
-	resp, err := x.next().RoundTrip(req)
+	resp, err := x.follow(req)
 	if err != nil {
-		return resp, err
-	}
-
-	if resp.StatusCode == 301 || resp.StatusCode == 302 {
-		new_url, err := resp.Location()
-		resp.Body.Close()
-		if err != nil {
-			return nil, fmt.Errorf("redirected without a location: %w", err)
-		}
-		slog.Debug("request redirected", "requested-url", req.URL, "redirected-to", new_url)
-
-		// this client follows any further redirects itself, through the same transport.
-		redirect_req, err := http.NewRequestWithContext(req.Context(), http.MethodGet, new_url.String(), nil)
-		if err != nil {
-			return nil, err
-		}
-		redirect_req.Header = req.Header.Clone()
-		client := http.Client{Transport: x.next()}
-		resp, err = client.Do(redirect_req)
-		if err != nil {
-			return resp, err
-		}
+		return nil, err
 	}
 
 	if !caching || resp.StatusCode > 299 {
 		return resp, nil
 	}
 
-	if err := os.MkdirAll(x.Dir, 0o755); err != nil {
-		slog.Warn("failed to create cache directory", "error", err)
-		return resp, nil
+	if err := check_content_length(resp, req.URL.Redacted(), max_size); err != nil {
+		resp.Body.Close()
+		return nil, err
 	}
+	body, err := read_capped(resp.Body, req.URL.Redacted(), max_size)
+	resp.Body.Close()
+	if err != nil {
+		return nil, err
+	}
+	resp.Body = io.NopCloser(bytes.NewReader(body))
+	resp.ContentLength = int64(len(body))
 
 	dumped_bytes, err := httputil.DumpResponse(resp, true)
 	if err != nil {
@@ -261,7 +421,7 @@ func (x *FileCachingRequest) RoundTrip(req *http.Request) (*http.Response, error
 		return resp, nil
 	}
 
-	if err := os.WriteFile(cache_path, dumped_bytes, 0o644); err != nil {
+	if err := write_cache_entry(x.Dir, cache_path, dumped_bytes); err != nil {
 		slog.Warn("failed to write cache file", "error", err)
 		return resp, nil
 	}
@@ -283,13 +443,18 @@ func (x *FileCachingRequest) RoundTrip(req *http.Request) (*http.Response, error
 // --- requests
 
 // fetches `url` with the given `client` and reads the whole body into memory.
+// a body larger than `max_size` bytes, counted as it arrives, is an error wrapping
+// `ErrTooLarge`, as is a declared `Content-Length` larger than `max_size`.
 // a non-2xx response is not an error, check `ResponseWrapper.StatusCode`.
 // caching depends on the client's transport, see `FileCachingRequest`.
-func Download(client *http.Client, url string, headers map[string]string) (*ResponseWrapper, error) {
+func Download(client *http.Client, url string, headers map[string]string, max_size int64) (*ResponseWrapper, error) {
 	slog.Debug("HTTP GET", "url", url)
 	empty_response := &ResponseWrapper{}
+	if err := check_max(max_size); err != nil {
+		return empty_response, err
+	}
 
-	req, err := http.NewRequestWithContext(trace_context(context.Background()), http.MethodGet, url, nil)
+	req, err := http.NewRequestWithContext(with_max_bytes(trace_context(context.Background()), max_size), http.MethodGet, url, nil)
 	if err != nil {
 		return empty_response, fmt.Errorf("failed to create request: %w", err)
 	}
@@ -305,7 +470,13 @@ func Download(client *http.Client, url string, headers map[string]string) (*Resp
 	}
 	defer resp.Body.Close()
 
-	content_bytes, err := io.ReadAll(resp.Body)
+	if err := check_content_length(resp, url, max_size); err != nil {
+		return empty_response, err
+	}
+	content_bytes, err := read_capped(resp.Body, url, max_size)
+	if errors.Is(err, ErrTooLarge) {
+		return empty_response, err
+	}
 	if err != nil {
 		return empty_response, fmt.Errorf("failed to read response body: %w", err)
 	}
@@ -321,9 +492,14 @@ func Download(client *http.Client, url string, headers map[string]string) (*Resp
 // the body is written to a temporary file beside `output_path` and renamed into place
 // only once complete, so a failure never leaves a partial file and never touches an
 // existing `output_path`.
+// a body larger than `max_size` bytes, counted as it arrives, is an error wrapping
+// `ErrTooLarge`, as is a declared `Content-Length` larger than `max_size`.
 // returns an error on any non-200 response.
-func DownloadFile(client *http.Client, url string, output_path string, headers map[string]string) error {
+func DownloadFile(client *http.Client, url string, output_path string, headers map[string]string, max_size int64) error {
 	slog.Debug("HTTP GET file", "url", url, "output-path", output_path)
+	if err := check_max(max_size); err != nil {
+		return err
+	}
 
 	req, err := http.NewRequestWithContext(NoCache(trace_context(context.Background())), http.MethodGet, url, nil)
 	if err != nil {
@@ -343,6 +519,9 @@ func DownloadFile(client *http.Client, url string, output_path string, headers m
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("failed to fetch '%s': HTTP %d", url, resp.StatusCode)
 	}
+	if err := check_content_length(resp, url, max_size); err != nil {
+		return err
+	}
 
 	tmp, err := os.CreateTemp(filepath.Dir(output_path), filepath.Base(output_path)+".*.part")
 	if err != nil {
@@ -350,10 +529,16 @@ func DownloadFile(client *http.Client, url string, output_path string, headers m
 	}
 	tmp_path := tmp.Name()
 
-	_, copy_err := io.Copy(tmp, resp.Body)
+	written, copy_err := io.Copy(tmp, io.LimitReader(resp.Body, max_size+1))
+	if copy_err == nil && written > max_size {
+		copy_err = too_large(url, max_size)
+	}
 	close_err := tmp.Close()
 	if copy_err != nil || close_err != nil {
 		os.Remove(tmp_path)
+		if errors.Is(copy_err, ErrTooLarge) {
+			return copy_err
+		}
 		if copy_err != nil {
 			return fmt.Errorf("failed to download '%s': %w", url, copy_err)
 		}

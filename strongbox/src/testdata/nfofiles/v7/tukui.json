@@ -1,0 +1,15 @@
+{
+  "installed-version": "12.95",
+  "name": "elvui",
+  "group-id": "https://www.tukui.org/download.php?ui=elvui",
+  "primary?": true,
+  "source": "tukui",
+  "source-id": -2,
+  "installed-game-track": "retail",
+  "source-map-list": [
+    {
+      "source": "tukui",
+      "source-id": -2
+    }
+  ]
+}

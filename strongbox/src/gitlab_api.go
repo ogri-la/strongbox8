@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -19,6 +20,14 @@ import (
 type GitlabAPI struct{}
 
 var _ AddonSource = (*GitlabAPI)(nil)
+
+// the hosts of GitLab's API and downloads, and the storage job artifacts redirect to.
+// see `testdata/redirect-chains.json`.
+var GITLAB_HOSTS = []string{"gitlab.com", "cdn.artifacts.gitlab-static.net"}
+
+func (g *GitlabAPI) Hosts() []string {
+	return GITLAB_HOSTS
+}
 
 // returns the GitLab API URL for the project `source_id`, the project path URL-encoded.
 // "woblight/nitro" => "https://gitlab.com/api/v4/projects/woblight%2Fnitro"
@@ -78,27 +87,41 @@ func gitlab_link_url(link gitlab_link) string {
 // "https://gitlab.com/woblight/nitro/-/releases" => "woblight/nitro"
 // clj: `gitlab_api.clj/parse-user-string`
 func (g *GitlabAPI) ParseURL(raw_url string) (string, bool) {
-	u, err := url.Parse(with_scheme(strings.TrimSpace(raw_url)))
-	if err != nil {
+	segment_list, ok := source_url_segments(SOURCE_GITLAB, raw_url)
+	if !ok {
 		return "", false
 	}
-	if strings.TrimPrefix(strings.ToLower(u.Hostname()), "www.") != "gitlab.com" {
+	if i := slices.Index(segment_list, "-"); i >= 0 {
+		segment_list = segment_list[:i]
+	}
+	if len(segment_list) > 3 {
+		segment_list = segment_list[:3]
+	}
+	source_id := strings.Join(segment_list, "/")
+	if valid_source_id(SOURCE_GITLAB, source_id) != nil {
 		return "", false
 	}
-	path, _, _ := strings.Cut(u.Path, "/-")
-	bits := strings.Split(strings.Trim(path, "/"), "/")
-	if len(bits) < 2 || bits[0] == "" || bits[1] == "" {
-		return "", false
+	return source_id, true
+}
+
+// returns `release_list` without the links strongbox would use whose `url` or
+// `direct_asset_url` is not on a GitLab host. both are checked: the direct asset URL
+// redirects to the other. links strongbox never uses are kept and not checked.
+func allowed_gitlab_links(source_id string, release_list []gitlab_release) []gitlab_release {
+	out := []gitlab_release{}
+	for _, r := range release_list {
+		r.Assets.Links = slices.DeleteFunc(slices.Clone(r.Assets.Links), func(link gitlab_link) bool {
+			used := !link.External && (link.Name == "release.json" || GITLAB_LINK_TYPES.Contains(link.LinkType))
+			return used && !downloads_allowed(SOURCE_GITLAB, source_id, link.Name, link.URL, link.DirectAssetURL)
+		})
+		out = append(out, r)
 	}
-	if len(bits) > 3 {
-		bits = bits[:3]
-	}
-	return strings.Join(bits, "/"), true
+	return out
 }
 
 // returns the updates in GitLab `release_list`, newest first, classified as GitHub
-// updates are. upcoming releases are excluded. `latest` is the index of the newest
-// release, the only one whose release.json is consulted.
+// updates are. upcoming releases are excluded. only the newest published release's
+// release.json is consulted.
 func process_gitlab_release_list(app *core.App, release_list []gitlab_release, known_game_tracks mapset.Set[GameTrackID]) []SourceUpdate {
 	final := []SourceUpdate{}
 	published := 0
@@ -111,7 +134,11 @@ func process_gitlab_release_list(app *core.App, release_list []gitlab_release, k
 		sul := []SourceUpdate{}
 		for _, link := range r.Assets.Links {
 			if link.Name == "release.json" {
-				release_json_link = &link
+				// held to the rules for zip links: an external link is not used, and its
+				// host is checked when it is downloaded
+				if !link.External {
+					release_json_link = &link
+				}
 				continue
 			}
 			if link.External || !GITLAB_LINK_TYPES.Contains(link.LinkType) {
@@ -132,7 +159,7 @@ func process_gitlab_release_list(app *core.App, release_list []gitlab_release, k
 		}
 		sul = classify2(sul)
 		if published == 0 && release_json_link != nil {
-			sul = classify_using_release_json(app, gitlab_link_url(*release_json_link), sul)
+			sul = classify_using_release_json(app, SOURCE_GITLAB, gitlab_link_url(*release_json_link), sul)
 		}
 		sul = classify4(sul, known_game_tracks)
 		published++
@@ -150,7 +177,7 @@ func process_gitlab_release_list(app *core.App, release_list []gitlab_release, k
 
 // returns the releases of the GitLab project `source_id`.
 func download_gitlab_release_list(app *core.App, source_id string) ([]gitlab_release, error) {
-	b, err := download_ok(app, gitlab_api_url(source_id)+"/releases", "gitlab", nil)
+	b, err := download_ok(app, gitlab_api_url(source_id)+"/releases", "gitlab", nil, MAX_API_BYTES)
 	if err != nil {
 		return nil, err
 	}
@@ -164,11 +191,14 @@ func download_gitlab_release_list(app *core.App, source_id string) ([]gitlab_rel
 // returns the updates available from the GitLab project in `req`.
 // clj: `gitlab_api.clj/expand-summary`
 func (g *GitlabAPI) ExpandSummary(app *core.App, req ExpandRequest) ([]SourceUpdate, error) {
+	if err := valid_source_id(SOURCE_GITLAB, req.SourceID); err != nil {
+		return []SourceUpdate{}, err
+	}
 	release_list, err := download_gitlab_release_list(app, req.SourceID)
 	if err != nil {
 		return []SourceUpdate{}, err
 	}
-	return process_gitlab_release_list(app, release_list, req.KnownGameTracks), nil
+	return keep_allowed_downloads(SOURCE_GITLAB, req.SourceID, process_gitlab_release_list(app, allowed_gitlab_links(req.SourceID, release_list), req.KnownGameTracks)), nil
 }
 
 // returns the .toc files in the root of the GitLab project `source_id`, file name => blob
@@ -176,7 +206,7 @@ func (g *GitlabAPI) ExpandSummary(app *core.App, req ExpandRequest) ([]SourceUpd
 // clj: `gitlab_api.clj/find-toc-files`
 func gitlab_toc_files(app *core.App, source_id string) map[string]string {
 	toc_files := map[string]string{}
-	b, err := download_ok(app, gitlab_api_url(source_id)+"/repository/tree", "gitlab", nil)
+	b, err := download_ok(app, gitlab_api_url(source_id)+"/repository/tree", "gitlab", nil, MAX_API_BYTES)
 	if err != nil {
 		slog.Debug("failed to list gitlab repository", "source-id", source_id, "error", err)
 		return toc_files
@@ -196,7 +226,7 @@ func gitlab_toc_files(app *core.App, source_id string) map[string]string {
 // returns the parsed contents of the base64 encoded GitLab blob at `blob_url`.
 // clj: `gitlab_api.clj/download-decode-blob`
 func gitlab_toc_blob(app *core.App, blob_url string) (map[string]string, error) {
-	b, err := download_ok(app, blob_url, "gitlab", nil)
+	b, err := download_ok(app, blob_url, "gitlab", nil, MAX_SMALL_FILE)
 	if err != nil {
 		return nil, err
 	}
@@ -239,7 +269,10 @@ func gitlab_game_tracks(app *core.App, source_id string) mapset.Set[GameTrackID]
 // GitLab does not make download counts public, so the count is zero.
 // clj: `gitlab_api.clj/find-addon`
 func (g *GitlabAPI) FindAddon(app *core.App, source_id string) (CatalogueAddon, error) {
-	b, err := download_ok(app, gitlab_api_url(source_id), "gitlab", nil)
+	if err := valid_source_id(SOURCE_GITLAB, source_id); err != nil {
+		return CatalogueAddon{}, err
+	}
+	b, err := download_ok(app, gitlab_api_url(source_id), "gitlab", nil, MAX_API_BYTES)
 	if err != nil {
 		return CatalogueAddon{}, err
 	}
@@ -257,12 +290,12 @@ func (g *GitlabAPI) FindAddon(app *core.App, source_id string) (CatalogueAddon, 
 	if err != nil {
 		return CatalogueAddon{}, err
 	}
-	sul := process_gitlab_release_list(app, release_list, game_tracks)
+	sul := process_gitlab_release_list(app, allowed_gitlab_links(source_id, release_list), game_tracks)
 	if !has_release_for(sul, sorted_game_tracks(game_tracks)) {
 		return CatalogueAddon{}, fmt.Errorf("%w: gitlab project %s has no release to install", ErrNotFound, source_id)
 	}
 
-	return CatalogueAddon{
+	return checked_catalogue_addon(CatalogueAddon{
 		URL:             project.WebURL,
 		Name:            project.Path,
 		Label:           project.Name,
@@ -274,5 +307,5 @@ func (g *GitlabAPI) FindAddon(app *core.App, source_id string) (CatalogueAddon, 
 		Source:          SOURCE_GITLAB,
 		SourceID:        FlexString(project.PathWithNamespace),
 		GameTrackIDList: sorted_game_tracks(game_tracks),
-	}, nil
+	})
 }

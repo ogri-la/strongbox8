@@ -1,0 +1,79 @@
+{
+    "comment": "real redirect chains, recorded 2026-12-20 with `curl --location` and no token. query strings of signed URLs are removed.",
+    "chain-list": [
+        {
+            "source": "github",
+            "purpose": "release list",
+            "hop-list": [
+                "https://api.github.com/repos/DeadlyBossMods/DeadlyBossMods/releases?per_page=1"
+            ]
+        },
+        {
+            "source": "github",
+            "purpose": "release asset",
+            "hop-list": [
+                "https://github.com/DeadlyBossMods/DeadlyBossMods/releases/download/12.1.30/DBM-Core-12.1.30.zip",
+                "https://release-assets.githubusercontent.com/github-production-release-asset/181219611/99deb570-7f82-446d-9f00-a23a4aaaee2f"
+            ]
+        },
+        {
+            "source": "github",
+            "purpose": "repository contents download_url",
+            "hop-list": [
+                "https://raw.githubusercontent.com/ogri-la/strongbox/develop/.gitignore"
+            ]
+        },
+        {
+            "source": "gitlab",
+            "purpose": "release list",
+            "hop-list": [
+                "https://gitlab.com/api/v4/projects/woblight%2Fnitro/releases?per_page=1"
+            ]
+        },
+        {
+            "source": "gitlab",
+            "purpose": "release link, direct asset URL",
+            "hop-list": [
+                "https://gitlab.com/woblight/nitro/-/releases/v1.0-0-gddcb65a/downloads/Nitro",
+                "https://gitlab.com/woblight/nitro/-/jobs/1307071222/artifacts/download",
+                "https://cdn.artifacts.gitlab-static.net/42/4e/424e1c863cfba53bc9a97f86b4c0a5fda216d9156c5a4b57313a2711cb3af2da/2021_05_31/1307071222/1401504955/Nitro.zip"
+            ]
+        },
+        {
+            "source": "gitlab",
+            "purpose": "release link, generic package",
+            "hop-list": [
+                "https://gitlab.com/gitlab-org/cli/-/releases/v1.140.0/downloads/glab_1.140.0_linux_s390x.apk",
+                "https://gitlab.com/api/v4/projects/gitlab-org%2Fcli/packages/generic/glab/1%2E140%2E0/glab_1%2E140%2E0_linux_s390x%2Eapk"
+            ]
+        },
+        {
+            "source": "wowinterface",
+            "purpose": "file details",
+            "hop-list": [
+                "https://api.mmoui.com/v3/game/WOW/filedetails/10002.json"
+            ]
+        },
+        {
+            "source": "wowinterface",
+            "purpose": "download",
+            "hop-list": [
+                "https://cdn.wowinterface.com/downloads/getfile.php?id=10002"
+            ]
+        },
+        {
+            "source": "catalogue",
+            "purpose": "default catalogue",
+            "hop-list": [
+                "https://raw.githubusercontent.com/ogri-la/strongbox-catalogue/master/short-catalogue.json"
+            ]
+        },
+        {
+            "source": "selfupdate",
+            "purpose": "strongbox release list",
+            "hop-list": [
+                "https://api.github.com/repos/ogri-la/strongbox/releases?per_page=1"
+            ]
+        }
+    ]
+}

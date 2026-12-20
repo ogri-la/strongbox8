@@ -8,9 +8,11 @@ import (
 
 // downloads files on the app's behalf.
 // swap the app's implementation to control responses during testing.
+// every request takes `max_size`, the largest body it accepts in bytes. a larger body is an
+// error wrapping `http_utils.ErrTooLarge`.
 type IDownloader interface {
-	Download(app *App, url string, headers map[string]string) (*http_utils.ResponseWrapper, error)
-	DownloadFile(app *App, url string, output_path string) error
+	Download(app *App, url string, headers map[string]string, max_size int64) (*http_utils.ResponseWrapper, error)
+	DownloadFile(app *App, url string, output_path string, max_size int64) error
 }
 
 type HTTPDownloader struct{}
@@ -19,24 +21,37 @@ var _ IDownloader = (*HTTPDownloader)(nil)
 
 // --- convenience. wraps whatever Downloader the app has set to avoid passing the `app` around.
 
-func (app *App) Download(url string, headers map[string]string) (*http_utils.ResponseWrapper, error) {
-	return app.Downloader.Download(app, url, headers)
+func (app *App) Download(url string, headers map[string]string, max_size int64) (*http_utils.ResponseWrapper, error) {
+	return app.Downloader.Download(app, url, headers, max_size)
 }
 
-func (app *App) DownloadFile(url string, output_path string) error {
-	return app.Downloader.DownloadFile(app, url, output_path)
+func (app *App) DownloadFile(url string, output_path string, max_size int64) error {
+	return app.Downloader.DownloadFile(app, url, output_path, max_size)
 }
 
 // --- actual IDownloader implementation that wraps the lower level bw.http_utils
 
-func (d *HTTPDownloader) Download(app *App, url string, headers map[string]string) (*http_utils.ResponseWrapper, error) {
+func (d *HTTPDownloader) Download(app *App, url string, headers map[string]string, max_size int64) (*http_utils.ResponseWrapper, error) {
 	slog.Info("downloading", "url", url)
-	return http_utils.Download(app.HTTPClient, url, headers)
+	return http_utils.Download(app.HTTPClient, url, headers, max_size)
 }
 
-func (d *HTTPDownloader) DownloadFile(app *App, url string, output_path string) error {
+func (d *HTTPDownloader) DownloadFile(app *App, url string, output_path string, max_size int64) error {
 	slog.Info("downloading file", "url", url, "local", output_path)
-	return http_utils.DownloadFile(app.HTTPClient, url, output_path, nil)
+	return http_utils.DownloadFile(app.HTTPClient, url, output_path, nil, max_size)
+}
+
+// --- test downloaders
+
+// returns an error when `resp` holds a body larger than `max_size`, as the HTTP downloader would.
+func check_test_response(url string, resp *http_utils.ResponseWrapper, max_size int64) error {
+	if max_size <= 0 {
+		return fmt.Errorf("programming error: a request needs a positive maximum size, not %d", max_size)
+	}
+	if resp != nil && int64(len(resp.Bytes)) > max_size {
+		return fmt.Errorf("%w: '%s' is over %s", http_utils.ErrTooLarge, url, http_utils.FormatSize(max_size))
+	}
+	return nil
 }
 
 // --- dummy IDownloader implementation to control responses during testing
@@ -59,7 +74,7 @@ func MakeDummyDownloader(resp *http_utils.ResponseWrapper) *DummyDownloader {
 	return &DummyDownloader{Response: resp}
 }
 
-func (d *DummyDownloader) Download(app *App, url string, headers map[string]string) (*http_utils.ResponseWrapper, error) {
+func (d *DummyDownloader) Download(app *App, url string, headers map[string]string, max_size int64) (*http_utils.ResponseWrapper, error) {
 	empty_response := &http_utils.ResponseWrapper{}
 	if d.Error != nil {
 		return empty_response, d.Error
@@ -67,14 +82,17 @@ func (d *DummyDownloader) Download(app *App, url string, headers map[string]stri
 	if d.Response == nil {
 		d.Response = empty_response
 	}
+	if err := check_test_response(url, d.Response, max_size); err != nil {
+		return empty_response, err
+	}
 	return d.Response, nil
 }
 
-func (d *DummyDownloader) DownloadFile(app *App, url string, output_path string) error {
+func (d *DummyDownloader) DownloadFile(app *App, url string, output_path string, max_size int64) error {
 	if d.Error != nil {
 		return d.Error
 	}
-	return nil
+	return check_test_response(url, nil, max_size)
 }
 
 // --- IDownloader implementation that answers each URL differently
@@ -89,6 +107,9 @@ type MapDownloader struct {
 
 	// every URL requested, in order, for asserting on what was and wasn't fetched.
 	RequestedURLList []string
+
+	// the maximum size given with each request in `RequestedURLList`.
+	RequestedMaxList []int64
 }
 
 var _ IDownloader = (*MapDownloader)(nil)
@@ -98,6 +119,7 @@ func MakeMapDownloader(response_map map[string]*http_utils.ResponseWrapper) *Map
 	return &MapDownloader{
 		ResponseMap:      response_map,
 		RequestedURLList: []string{},
+		RequestedMaxList: []int64{},
 	}
 }
 
@@ -111,21 +133,26 @@ func MakeMapDownloaderBytes(body_map map[string][]byte) *MapDownloader {
 	return MakeMapDownloader(response_map)
 }
 
-func (d *MapDownloader) Download(app *App, url string, headers map[string]string) (*http_utils.ResponseWrapper, error) {
+func (d *MapDownloader) Download(app *App, url string, headers map[string]string, max_size int64) (*http_utils.ResponseWrapper, error) {
 	empty_response := &http_utils.ResponseWrapper{}
 	d.RequestedURLList = append(d.RequestedURLList, url)
+	d.RequestedMaxList = append(d.RequestedMaxList, max_size)
 	resp, present := d.ResponseMap[url]
 	if !present {
 		return empty_response, fmt.Errorf("no response configured for url: %s", url)
 	}
+	if err := check_test_response(url, resp, max_size); err != nil {
+		return empty_response, err
+	}
 	return resp, nil
 }
 
-func (d *MapDownloader) DownloadFile(app *App, url string, output_path string) error {
+func (d *MapDownloader) DownloadFile(app *App, url string, output_path string, max_size int64) error {
 	d.RequestedURLList = append(d.RequestedURLList, url)
-	_, present := d.ResponseMap[url]
+	d.RequestedMaxList = append(d.RequestedMaxList, max_size)
+	resp, present := d.ResponseMap[url]
 	if !present {
 		return fmt.Errorf("no response configured for url: %s", url)
 	}
-	return nil
+	return check_test_response(url, resp, max_size)
 }

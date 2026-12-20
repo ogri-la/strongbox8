@@ -3,7 +3,6 @@ package core
 import (
 	"bw/http_utils"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -409,22 +408,86 @@ func _Test_realise_children(t *testing.T) {
 }
 */
 
-// the HTTP cache lives in the app's data directory once it is set.
+// the HTTP cache lives in the app's data directory once it is set, readable only by the
+// user.
 func TestSetDataDir__cache_location(t *testing.T) {
 	app := NewApp()
 	given := t.TempDir()
+	expected := filepath.Join(given, "cache")
+	assert.NoError(t, os.Mkdir(expected, 0o755))
+	assert.NoError(t, os.Chmod(expected, 0o755))
 	app.SetDataDir(given)
 
 	caching, is_caching := app.HTTPClient.Transport.(*http_utils.FileCachingRequest)
 	assert.True(t, is_caching)
-	expected := filepath.Join(given, "cache")
 	assert.Equal(t, expected, caching.Dir)
+	stat, err := os.Stat(expected)
+	assert.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o700), stat.Mode().Perm(), "an existing cache directory is made private")
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("hi")) }))
-	defer srv.Close()
-	_, err := http_utils.Download(app.HTTPClient, srv.URL+"/thing", nil)
+	url := "https://example.org/thing"
+	app.SetNetwork(http_utils.NewFixtureTransport(map[string]http_utils.Fixture{url: {Body: []byte("hi")}}))
+	app.AllowHosts("example.org")
+	_, err = http_utils.Download(app.HTTPClient, url, nil, 1<<20)
 	assert.NoError(t, err)
 	entries, err := os.ReadDir(expected)
 	assert.NoError(t, err)
 	assert.NotEmpty(t, entries, "the response is cached in the data directory")
+}
+
+// the app's requests go only to allowed hosts, over HTTPS, with credentials on their host
+// only.
+func TestApp__egress(t *testing.T) {
+	app := NewApp()
+	api := "https://api.github.com/repos/a/b/releases"
+	raw := "https://raw.githubusercontent.com/a/b/main/release.json"
+	ft := http_utils.NewFixtureTransport(map[string]http_utils.Fixture{api: {}, raw: {}, "https://example.org/": {}})
+	app.SetNetwork(ft)
+	app.AllowHosts("api.github.com", "raw.githubusercontent.com")
+	app.SetCredential("api.github.com", "Authorization", "Bearer t0k3n")
+
+	for _, given := range []string{api, raw} {
+		_, err := app.Download(given, nil, 1<<20)
+		assert.NoError(t, err)
+	}
+	_, err := app.Download("https://example.org/", nil, 1<<20)
+	assert.ErrorIs(t, err, http_utils.ErrEgressRefused)
+	assert.ErrorIs(t, app.DownloadFile("http://api.github.com/x.zip", filepath.Join(t.TempDir(), "x.zip"), 1<<20), http_utils.ErrEgressRefused)
+
+	assert.Equal(t, []string{api, raw}, ft.Requested())
+	actual := ft.RequestHeaders()
+	assert.Equal(t, "Bearer t0k3n", actual[0].Get("Authorization"))
+	assert.Empty(t, actual[1].Get("Authorization"))
+}
+
+// the client never follows a redirect itself, so a transport used without the cache
+// cannot follow one unchecked.
+func TestApp__client_does_not_follow_redirects(t *testing.T) {
+	app := NewApp()
+	given := "https://example.org/a"
+	app.HTTPClient.Transport = http_utils.NewFixtureTransport(map[string]http_utils.Fixture{
+		given: {Status: http.StatusFound, Header: http.Header{"Location": {"https://example.org/b"}}},
+	})
+	actual, err := app.Download(given, nil, 1<<20)
+	assert.NoError(t, err)
+	assert.Equal(t, http.StatusFound, actual.StatusCode)
+}
+
+func TestMapDownloader__maximum(t *testing.T) {
+	given := "https://example.org/a"
+	d := MakeMapDownloaderBytes(map[string][]byte{given: []byte("0123456789")})
+	app := NewApp()
+	app.Downloader = d
+
+	_, err := app.Download(given, nil, 9)
+	assert.ErrorIs(t, err, http_utils.ErrTooLarge)
+	assert.ErrorIs(t, app.DownloadFile(given, filepath.Join(t.TempDir(), "a"), 9), http_utils.ErrTooLarge)
+
+	actual, err := app.Download(given, nil, 10)
+	assert.NoError(t, err)
+	assert.Equal(t, "0123456789", actual.Text)
+	assert.Equal(t, []int64{9, 9, 10}, d.RequestedMaxList)
+
+	_, err = app.Download(given, nil, 0)
+	assert.Error(t, err)
 }

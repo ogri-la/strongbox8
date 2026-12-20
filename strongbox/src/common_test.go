@@ -72,12 +72,9 @@ var test_fixture_nfo_single = NFO{
 	Primary:              true,
 	Source:               SOURCE_CURSEFORGE,
 	SourceID:             "123", // string!
-	SourceMapList: []SourceMap{
-		{
-			Source:   SOURCE_CURSEFORGE,
-			SourceID: "123", // string!
-		},
-	},
+	// entries for hosts that no longer exist are dropped when read
+	SourceMapList: []SourceMap{},
+	Legacy:        true,
 }
 
 var test_fixture_nfo_multi_mixed_json = test_fixture_bytes("nfofiles/multi_with_mixed.json")

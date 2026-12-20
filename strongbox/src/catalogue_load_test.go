@@ -8,9 +8,14 @@ package strongbox
 import (
 	"bw/core"
 	"bw/http_utils"
+	"compress/gzip"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -24,10 +29,34 @@ func catalogue_json(entries ...string) string {
 		len(entries), strings.Join(entries, ","))
 }
 
+// returns the addon page URL of `source`/`source_id`, as the catalogue builder writes it.
+func catalogue_entry_url(source string, source_id string) string {
+	switch source {
+	case SOURCE_GITHUB:
+		return "https://github.com/" + source_id
+	case SOURCE_GITLAB:
+		return "https://gitlab.com/" + source_id
+	case SOURCE_WOWI:
+		return "https://www.wowinterface.com/downloads/info" + source_id
+	}
+	return "https://example.org/" + source_id
+}
+
 // returns a catalogue entry for `source`/`source_id` with the required fields only.
 func catalogue_entry(source string, source_id string, label string) string {
-	return fmt.Sprintf(`{"url": "https://example.org/%s", "name": "%s", "label": "%s", "updated-date": "2026-01-01T00:00:00Z",
-		"source": "%s", "source-id": "%s", "game-track-list": ["retail"]}`, source_id, strings.ToLower(label), label, source, source_id)
+	return fmt.Sprintf(`{"url": "%s", "name": "%s", "label": "%s", "updated-date": "2026-01-01T00:00:00Z",
+		"source": "%s", "source-id": "%s", "game-track-list": ["retail"]}`, catalogue_entry_url(source, source_id), strings.ReplaceAll(strings.ToLower(label), " ", "-"), label, source, source_id)
+}
+
+// returns `entry`, a catalogue entry from `catalogue_entry`, with `key` set to `val`.
+func catalogue_entry_with(t *testing.T, entry string, key string, val any) string {
+	t.Helper()
+	m := map[string]any{}
+	assert.NoError(t, json.Unmarshal([]byte(entry), &m))
+	m[key] = val
+	b, err := json.Marshal(m)
+	assert.NoError(t, err)
+	return string(b)
 }
 
 func Test_parse_catalogue__fixtures(t *testing.T) {
@@ -80,7 +109,7 @@ func Test_parse_catalogue__entries(t *testing.T) {
 		catalogue_entry("curseforge", "1", "Dead"),
 		catalogue_entry("tukui", "2", "AlsoDead"),
 		catalogue_entry("github", "a/b", "Duplicate"),
-		`{"url": "https://example.org/c", "name": "c", "label": "C", "updated-date": "2026-01-01T00:00:00Z", "source": "wowinterface",
+		`{"url": "https://www.wowinterface.com/downloads/info3-C.html", "name": "c", "label": "C", "updated-date": "2026-01-01T00:00:00Z", "source": "wowinterface",
 		  "source-id": 3, "game-track-list": ["retail", "classic-bfa", "forever"], "description": "`+long_description+`"}`,
 	)
 	actual, issues, err := parse_catalogue([]byte(given), CAT_SHORT)
@@ -96,6 +125,169 @@ func Test_parse_catalogue__entries(t *testing.T) {
 	assert.Equal(t, []GameTrackID{GAMETRACK_RETAIL, GAMETRACK_FOREVER}, c.GameTrackIDList)
 	assert.Equal(t, CATALOGUE_DESCRIPTION_MAX, len([]rune(c.Description)))
 	assert.NotEmpty(t, issues)
+}
+
+// entries are checked field by field. see the `strongbox/catalogue` spec.
+func Test_parse_catalogue__field_rules(t *testing.T) {
+	good := catalogue_entry("github", "owner/repo", "Good")
+	cases := []struct {
+		given    string
+		expected bool
+	}{
+		{good, true},
+		{catalogue_entry("gitlab", "group/sub/project", "Good"), true},
+		{catalogue_entry("wowinterface", "123", "Good"), true},
+		{catalogue_entry_with(t, good, "url", "https://github.com/Owner/Repo"), true},
+		{catalogue_entry_with(t, good, "url", "https://github.com/owner/repo?tab=readme#top"), true},
+		{catalogue_entry_with(t, good, "url", "http://github.com/owner/repo"), true},
+		{catalogue_entry_with(t, good, "name", "-dash"), true},
+		{catalogue_entry_with(t, good, "name", "$dollar"), true},
+		{catalogue_entry_with(t, good, "description", "\t\t\t\tindented\r\nlines"), true},
+		{catalogue_entry_with(t, good, "tag-list", []string{"ui", "bags"}), true},
+
+		{catalogue_entry("github", "../../user", "Bad"), false},
+		{catalogue_entry("example", "a/b", "Bad"), false},
+		{catalogue_entry("wowinterface", "12&x=1", "Bad"), false},
+		{catalogue_entry_with(t, good, "url", "https://github.com/other/repo"), false},
+		{catalogue_entry_with(t, good, "url", "https://example.org/owner/repo"), false},
+		{catalogue_entry_with(t, good, "url", "https://gitlab.com/owner/repo"), false},
+		{catalogue_entry_with(t, good, "url", "http://example.org/owner/repo"), false},
+		{catalogue_entry_with(t, good, "url", "https://github.com/owner/repo/"+strings.Repeat("x", 255)), false},
+		{catalogue_entry_with(t, catalogue_entry("wowinterface", "123", "Bad"), "url", "https://example.org/downloads/info123"), false},
+		{catalogue_entry_with(t, good, "name", "has space"), false},
+		{catalogue_entry_with(t, good, "name", strings.Repeat("n", 129)), false},
+		{catalogue_entry_with(t, good, "label", "bell\u0007"), false},
+		{catalogue_entry_with(t, good, "label", strings.Repeat("l", 129)), false},
+		{catalogue_entry_with(t, good, "description", "nul\u0000"), false},
+		{catalogue_entry_with(t, good, "tag-list", []string{""}), false},
+		{catalogue_entry_with(t, good, "tag-list", []string{strings.Repeat("t", 65)}), false},
+		{catalogue_entry_with(t, good, "tag-list", slices.Repeat([]string{"t"}, 33)), false},
+		{catalogue_entry_with(t, good, "tag-list", []string{"a\nb"}), false},
+	}
+	for _, c := range cases {
+		actual, _, err := parse_catalogue([]byte(catalogue_json(c.given)), CAT_SHORT)
+		assert.NoError(t, err)
+		if c.expected {
+			assert.Len(t, actual.AddonSummaryList, 1, c.given)
+		} else {
+			assert.Empty(t, actual.AddonSummaryList, c.given)
+		}
+	}
+}
+
+// the URL of an entry is read without its query or fragment.
+func Test_parse_catalogue__url_normalised(t *testing.T) {
+	given := catalogue_entry_with(t, catalogue_entry("github", "owner/repo", "Good"), "url", "http://github.com/owner/repo?x=1#y")
+	actual, _, err := parse_catalogue([]byte(catalogue_json(given)), CAT_SHORT)
+	assert.NoError(t, err)
+	assert.Equal(t, "https://github.com/owner/repo", actual.AddonSummaryList[0].URL)
+}
+
+// tabs and line breaks in a description are kept as they are.
+func Test_parse_catalogue__description_whitespace_kept(t *testing.T) {
+	expected := "\t\t\t\tindented\r\nlines"
+	given := catalogue_entry_with(t, catalogue_entry("github", "owner/repo", "Good"), "description", expected)
+	actual, _, err := parse_catalogue([]byte(catalogue_json(given)), CAT_SHORT)
+	assert.NoError(t, err)
+	assert.Equal(t, expected, actual.AddonSummaryList[0].Description)
+}
+
+// the full catalogue published by the catalogue builder loses no entries to the rules.
+func Test_parse_catalogue__real_full_catalogue(t *testing.T) {
+	f, err := os.Open(test_fixture_path("catalogues/full-catalogue.json.gz"))
+	assert.NoError(t, err)
+	defer f.Close()
+	reader, err := gzip.NewReader(f)
+	assert.NoError(t, err)
+	given, err := io.ReadAll(reader)
+	assert.NoError(t, err)
+
+	raw := struct {
+		Total int `json:"total"`
+	}{}
+	assert.NoError(t, json.Unmarshal(given, &raw))
+	actual, issues, err := parse_catalogue(given, CAT_FULL)
+	assert.NoError(t, err)
+	assert.NotEmpty(t, actual.AddonSummaryList)
+	// the builder publishes a few duplicate entries, discarded by an older rule
+	for _, issue := range issues {
+		assert.Contains(t, issue.Message, "discarding duplicate catalogue entry")
+	}
+	assert.Equal(t, raw.Total, len(actual.AddonSummaryList)+len(issues))
+}
+
+// every entry `parse_catalogue` returns meets the field rules.
+func FuzzParseCatalogue(f *testing.F) {
+	f.Add(catalogue_entry("github", "owner/repo", "Good"), "url", "https://github.com/owner/repo")
+	f.Add(catalogue_entry("wowinterface", "123", "Good"), "label", "x")
+	f.Add(catalogue_entry("gitlab", "a/b/c", "Good"), "source-id", "a/../b")
+	f.Fuzz(func(t *testing.T, entry string, key string, val string) {
+		m := map[string]any{}
+		if json.Unmarshal([]byte(entry), &m) != nil {
+			return
+		}
+		m[key] = val
+		b, _ := json.Marshal(m)
+		actual, _, err := parse_catalogue([]byte(catalogue_json(string(b))), CAT_SHORT)
+		if err != nil {
+			return
+		}
+		for _, ca := range actual.AddonSummaryList {
+			assert.NoError(t, catalogue_entry_error(ca))
+		}
+	})
+}
+
+// an invalid entry in the user catalogue is discarded with a WARN, and the file is kept
+// before it is next written.
+func Test_read_user_catalogue__invalid_entry(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "user-catalogue.json")
+	given := catalogue_json(catalogue_entry("github", "owner/repo", "Good"), catalogue_entry("github", "../x", "Bad"))
+	assert.NoError(t, os.WriteFile(path, []byte(given), 0o600))
+
+	var actual Catalogue
+	log := capture_log(func() { actual = read_user_catalogue(path) })
+	assert.Len(t, actual.AddonSummaryList, 1)
+	assert.Equal(t, "Good", actual.AddonSummaryList[0].Label)
+	assert.Contains(t, log, "level=WARN")
+	assert.Contains(t, log, "../x")
+
+	now := time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC)
+	assert.NoError(t, write_user_catalogue(path, actual, now))
+	preserved, err := os.ReadFile(invalid_copy_path(path, now))
+	assert.NoError(t, err)
+	assert.Equal(t, given, string(preserved))
+}
+
+// a strongbox 7 user catalogue is read with the same rules. entries for hosts that no
+// longer exist are dropped, every other entry is kept.
+func Test_read_user_catalogue__v7(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "user-catalogue.json")
+	assert.NoError(t, os.WriteFile(path, test_fixture_bytes("v7/user-catalogue--populated.json"), 0o600))
+	actual := read_user_catalogue(path)
+	keys := []string{}
+	for _, ca := range actual.AddonSummaryList {
+		keys = append(keys, ca.Key())
+	}
+	expected := []string{"github/Stanzilla/AdvancedInterfaceOptions", "gitlab/thing-engineering/wowthing/wowthing-collector", "wowinterface/24566"}
+	assert.Equal(t, expected, keys)
+
+	// the dropped entries are kept in a copy before the file is next written
+	now := time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC)
+	assert.NoError(t, write_user_catalogue(path, actual, now))
+	preserved, err := os.ReadFile(invalid_copy_path(path, now))
+	assert.NoError(t, err)
+	assert.Equal(t, test_fixture_bytes("v7/user-catalogue--populated.json"), preserved)
+}
+
+// every entry that is not kept is reported as discarded, so a user catalogue holding it is
+// copied before it is next written.
+func Test_parse_catalogue__every_dropped_entry_discarded(t *testing.T) {
+	for _, given := range []string{`"not an object"`, `[]`, catalogue_entry("curseforge", "123", "Gone"), catalogue_entry("tukui", "-1", "Gone")} {
+		_, issue_list, err := parse_catalogue([]byte(catalogue_json(given)), CatalogueLocation{})
+		assert.NoError(t, err, given)
+		assert.True(t, discarded(issue_list), given)
+	}
 }
 
 // an entry in both catalogues comes from the selected catalogue whole.
@@ -338,9 +530,9 @@ func Test_RefreshUserCatalogue(t *testing.T) {
 	})
 	path := get_paths(app)["strongbox.paths.user-catalogue-file"]
 	user := Catalogue{AddonSummaryList: []CatalogueAddon{
-		{Source: "github", SourceID: "a/b", Label: "AB old", URL: "u", Name: "ab", GameTrackIDList: []GameTrackID{"retail"}, TagList: []string{}},
-		{Source: "github", SourceID: "x/y", Label: "XY", URL: "u", Name: "xy", GameTrackIDList: []GameTrackID{"retail"}, TagList: []string{}},
-		{Source: "github", SourceID: "aviana/c", Label: "C", URL: "u", Name: "c", GameTrackIDList: []GameTrackID{"retail"}, TagList: []string{}},
+		{Source: "github", SourceID: "a/b", Label: "AB old", URL: "https://github.com/a/b", Name: "ab", GameTrackIDList: []GameTrackID{"retail"}, TagList: []string{}},
+		{Source: "github", SourceID: "x/y", Label: "XY", URL: "https://github.com/x/y", Name: "xy", GameTrackIDList: []GameTrackID{"retail"}, TagList: []string{}},
+		{Source: "github", SourceID: "aviana/c", Label: "C", URL: "https://github.com/aviana/c", Name: "c", GameTrackIDList: []GameTrackID{"retail"}, TagList: []string{}},
 	}}
 	assert.NoError(t, write_user_catalogue(path, user, time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)))
 

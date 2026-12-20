@@ -4,7 +4,6 @@ import (
 	"bw/core"
 	"encoding/json"
 	"fmt"
-	"net/url"
 	"regexp"
 	"strings"
 	"time"
@@ -16,6 +15,14 @@ import (
 type WowinterfaceAPI struct{}
 
 var _ AddonSource = (*WowinterfaceAPI)(nil)
+
+// the hosts of WoWInterface's API and downloads, which do not redirect.
+// see `testdata/redirect-chains.json`.
+var WOWI_HOSTS = []string{"api.mmoui.com", "cdn.wowinterface.com"}
+
+func (w *WowinterfaceAPI) Hosts() []string {
+	return WOWI_HOSTS
+}
 
 var wowinterface_api_v3 = "https://api.mmoui.com/v3/game/WOW"
 
@@ -52,15 +59,12 @@ var WOWINTERFACE_PATH_REGEX = regexp.MustCompile(`^/downloads/(?:info|download)(
 // returns the addon ID in a WoWInterface addon page URL.
 // clj: `wowinterface_api.clj/parse-user-string`
 func (w *WowinterfaceAPI) ParseURL(raw_url string) (string, bool) {
-	u, err := url.Parse(with_scheme(strings.TrimSpace(raw_url)))
-	if err != nil {
+	segment_list, ok := source_url_segments(SOURCE_WOWI, raw_url)
+	if !ok {
 		return "", false
 	}
-	if strings.TrimPrefix(strings.ToLower(u.Hostname()), "www.") != "wowinterface.com" {
-		return "", false
-	}
-	matches := WOWINTERFACE_PATH_REGEX.FindStringSubmatch(u.Path)
-	if matches == nil {
+	matches := WOWINTERFACE_PATH_REGEX.FindStringSubmatch("/" + strings.Join(segment_list, "/"))
+	if matches == nil || valid_source_id(SOURCE_WOWI, matches[1]) != nil {
 		return "", false
 	}
 	return matches[1], true
@@ -70,6 +74,9 @@ func (w *WowinterfaceAPI) ParseURL(raw_url string) (string, bool) {
 // strongbox only knows WoWInterface addons through the catalogue: its API does not
 // describe an addon well enough to install it.
 func (w *WowinterfaceAPI) FindAddon(app *core.App, source_id string) (CatalogueAddon, error) {
+	if err := valid_source_id(SOURCE_WOWI, source_id); err != nil {
+		return CatalogueAddon{}, err
+	}
 	cat, ok := loaded_catalogue(app)
 	if !ok {
 		return CatalogueAddon{}, fmt.Errorf("%w: no catalogue is loaded to find WoWInterface addon %s in", ErrNotFound, source_id)
@@ -87,11 +94,14 @@ func (w *WowinterfaceAPI) FindAddon(app *core.App, source_id string) (CatalogueA
 // a classic-only addon to a retail addons dir.
 // a 404 is an error wrapping `ErrNotFound`.
 func (w *WowinterfaceAPI) ExpandSummary(app *core.App, req ExpandRequest) ([]SourceUpdate, error) {
+	if err := valid_source_id(SOURCE_WOWI, req.SourceID); err != nil {
+		return []SourceUpdate{}, err
+	}
 	if req.KnownGameTracks == nil || req.KnownGameTracks.IsEmpty() {
 		return []SourceUpdate{}, fmt.Errorf("wowinterface: no game tracks are known for addon %s", req.SourceID)
 	}
 
-	b, err := download_ok(app, wowinterface_release_url(req.SourceID), "wowinterface", nil)
+	b, err := download_ok(app, wowinterface_release_url(req.SourceID), "wowinterface", nil, MAX_API_BYTES)
 	if err != nil {
 		return []SourceUpdate{}, err
 	}
@@ -111,5 +121,5 @@ func (w *WowinterfaceAPI) ExpandSummary(app *core.App, req ExpandRequest) ([]Sou
 		su.AssetName = detail.FileName
 		source_updates = append(source_updates, su)
 	}
-	return source_updates, nil
+	return keep_allowed_downloads(SOURCE_WOWI, req.SourceID, source_updates), nil
 }

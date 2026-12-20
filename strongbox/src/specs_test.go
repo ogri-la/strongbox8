@@ -31,9 +31,15 @@ func TestNFOSchema__game_track__rejected(t *testing.T) {
 }
 
 // strongbox writes only live game tracks. an nfo written by strongbox 7.x under a
-// compound game track is still read, see `valid_nfo_for_read`.
+// compound game track is read as its first game track.
 func TestNFOSchema__game_track__compound_rejected(t *testing.T) {
 	assert.NotEqual(t, 0, nfo_game_track_issues(GAMETRACK_RETAIL_CLASSIC))
 	assert.NotEqual(t, 0, nfo_game_track_issues(GAMETRACK_CLASSIC_RETAIL))
-	assert.NoError(t, valid_nfo_for_read(NFO{GroupID: "x", InstalledGameTrackID: GAMETRACK_RETAIL_CLASSIC}))
+	for given, expected := range map[GameTrackID]GameTrackID{GAMETRACK_RETAIL_CLASSIC: GAMETRACK_RETAIL, GAMETRACK_CLASSIC_RETAIL: GAMETRACK_CLASSIC} {
+		actual, err := parse_nfo_file([]byte(`{"installed-version": "1", "name": "a", "group-id": "x", "primary?": true,
+			"source": "github", "source-id": "a/b", "installed-game-track": "` + given + `"}`))
+		assert.NoError(t, err)
+		top, _ := actual.Top()
+		assert.Equal(t, expected, top.InstalledGameTrackID)
+	}
 }

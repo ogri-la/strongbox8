@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -71,6 +72,10 @@ type InstalledAddon struct {
 	// the directory holds a `.git`, `.hg` or `.svn` directory: a developer's checkout
 	VersionControlled bool
 
+	// why the directory's nfo file could not be read, naming the file. empty when the
+	// file is valid or absent. an addon with an invalid nfo file is always ignored.
+	NFOInvalid string
+
 	result_id string // set when shown as the child of an addon, for scoping its own children
 
 	// --- derived fields
@@ -118,10 +123,18 @@ func (ia *InstalledAddon) IsEmpty() bool {
 	return len(ia.TOCMap) == 0
 }
 
-// returns `true` when the directory would be ignored even without being told to: it is a
-// version controlled checkout, or a .toc file has an unrendered version.
+// returns `true` when the nfo object describing the directory names a host that no longer
+// exists.
+func (ia InstalledAddon) LegacyHost() bool {
+	top, ok := ia.NFOFile.Top()
+	return ok && top.Legacy
+}
+
+// returns `true` when the directory would be ignored even without being told to: its nfo
+// file is invalid, it is a version controlled checkout, its nfo data names a host that no
+// longer exists, or a .toc file has an unrendered version.
 func (ia InstalledAddon) ImplicitlyIgnored() bool {
-	if ia.VersionControlled {
+	if ia.NFOInvalid != "" || ia.VersionControlled || ia.LegacyHost() {
 		return true
 	}
 	for _, toc := range ia.TOCMap {
@@ -132,9 +145,12 @@ func (ia InstalledAddon) ImplicitlyIgnored() bool {
 	return false
 }
 
-// returns `true` when the directory is ignored: its explicit flag when it has one,
-// otherwise whether it is implicitly ignored.
+// returns `true` when the directory is ignored: always when its nfo file is invalid,
+// otherwise its explicit flag when it has one, otherwise whether it is implicitly ignored.
 func (ia InstalledAddon) IsIgnored() bool {
+	if ia.NFOInvalid != "" {
+		return true
+	}
 	if flag := ia.NFOFile.Ignored(); flag != nil {
 		return *flag
 	}
@@ -766,8 +782,8 @@ func Updateable(a Addon) bool {
 // reads the .toc and nfo data in the given `addon_dir` as a single `InstalledAddon`.
 // loads everything it can about the addon regardless of game track, strictness, pinned
 // status or ignore status: filtering is the caller's job.
-// an nfo file that cannot be read is logged at WARN and treated as absent, it is never
-// deleted.
+// an nfo file that cannot be read is logged at WARN and treated as absent, making the
+// addon ignored. it is never deleted.
 // returns an error when the .toc files cannot be read.
 // clj: `addon.clj/-load-installed-addon`
 func load_installed_addon(addon_dir PathToAddon) (InstalledAddon, error) {
@@ -779,12 +795,16 @@ func load_installed_addon(addon_dir PathToAddon) (InstalledAddon, error) {
 		return InstalledAddon{}, fmt.Errorf("failed to load addon, none of its .toc files can be read: %s", addon_dir)
 	}
 	nfo_file, err := read_nfo_file(addon_dir)
+	nfo_invalid := ""
 	if err != nil && !errors.Is(err, ErrNFODNE) {
-		slog.Warn("ignoring nfo data that cannot be read", "error", err)
+		slog.Warn("ignoring addon, its nfo data cannot be read", "error", err)
 		nfo_file = NFOFile{}
+		nfo_invalid = err.Error()
 	}
-	url := "file://" + addon_dir
-	return MakeInstalledAddon(url, filepath.Base(addon_dir), toc_map, nfo_file, version_controlled(addon_dir)), nil
+	url := (&url.URL{Scheme: "file", Path: addon_dir}).String()
+	ia := MakeInstalledAddon(url, filepath.Base(addon_dir), toc_map, nfo_file, version_controlled(addon_dir))
+	ia.NFOInvalid = nfo_invalid
+	return ia, nil
 }
 
 // returns the 'main' directory out of `toplevel_dirs`, or an error when it cannot be
@@ -917,10 +937,17 @@ func LoadAllInstalledAddons(addons_dir AddonsDir) ([]Addon, error) {
 		if BlizzardAddon(full_path) {
 			continue
 		}
+		if err := valid_dir_name(filepath.Base(full_path)); err != nil {
+			slog.Warn("skipping addon directory, its name is not valid", "addons-dir", addons_dir.Path, "dir", fmt.Sprintf("%q", filepath.Base(full_path)), "error", err)
+			continue
+		}
 		ia, err := load_installed_addon(full_path)
 		if err != nil {
 			slog.Warn("failed to load addon", "error", err)
 			continue
+		}
+		if reason := ignored_reason(ia); reason != "" {
+			slog.Debug("addon is ignored", "addons-dir", addons_dir.Path, "dir", ia.DirName, "reason", reason)
 		}
 		installed_addon_list = append(installed_addon_list, ia)
 	}

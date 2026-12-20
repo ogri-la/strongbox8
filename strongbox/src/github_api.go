@@ -5,8 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
-	"net/url"
-	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -16,6 +15,17 @@ import (
 type GithubAPI struct{}
 
 var _ AddonSource = (*GithubAPI)(nil)
+
+// the host of GitHub's API. the only host sent the GitHub token.
+const GITHUB_API_HOST = "api.github.com"
+
+// the hosts of GitHub's API, its release downloads and the storage they redirect to, and
+// repository file downloads. see `testdata/redirect-chains.json`.
+var GITHUB_HOSTS = []string{GITHUB_API_HOST, "github.com", "raw.githubusercontent.com", "release-assets.githubusercontent.com"}
+
+func (g *GithubAPI) Hosts() []string {
+	return GITHUB_HOSTS
+}
 
 type GithubReleaseAssetState = string
 
@@ -167,11 +177,13 @@ func classify2(sul []SourceUpdate) []SourceUpdate {
 	return sul
 }
 
-// downloads the release.json at the given `url`. a non-2xx response is an error.
-// todo: takes a `core.App` rather than a downloader interface, which makes it awkward to
-// test.
-func download_release_json(app *core.App, url string) ([]byte, error) {
-	return download_ok(app, url, "release.json", nil)
+// downloads the release.json at the given `url`, which must be on a host of `source`.
+// a URL on another host, or a non-2xx response, is an error.
+func download_release_json(app *core.App, source Source, url string) ([]byte, error) {
+	if err := download_url_allowed(source, url); err != nil {
+		return nil, fmt.Errorf("release.json: %w", err)
+	}
+	return download_ok(app, url, "release.json", nil, MAX_SMALL_FILE)
 }
 
 // third classification pass: replaces guessed game tracks with those the addon author
@@ -197,8 +209,8 @@ func classify3(sul []SourceUpdate, release_json ReleaseJSON) []SourceUpdate {
 // a failed download or a bad release.json leaves `sul` unchanged.
 // a failed download is logged at WARN: the network is the user's to fix. A bad release.json
 // is logged at DEBUG: it is the addon author's data, not the user's.
-func classify_using_release_json(app *core.App, url string, sul []SourceUpdate) []SourceUpdate {
-	b, err := download_release_json(app, url)
+func classify_using_release_json(app *core.App, source Source, url string, sul []SourceUpdate) []SourceUpdate {
+	b, err := download_release_json(app, source, url)
 	if err != nil {
 		slog.Warn("failed to download release.json, classifying without it", "url", url, "error", err)
 		return sul
@@ -235,6 +247,20 @@ func published_release_list(release_list []GithubRelease) []GithubRelease {
 		published = append(published, r)
 	}
 	return published
+}
+
+// returns `release_list` without the assets strongbox would use whose download is not on
+// a GitHub host. assets strongbox never uses are kept and not checked.
+func allowed_github_assets(source_id string, release_list []GithubRelease) []GithubRelease {
+	out := []GithubRelease{}
+	for _, r := range release_list {
+		r.AssetList = slices.DeleteFunc(slices.Clone(r.AssetList), func(a GithubReleaseAsset) bool {
+			used := is_release_json(a) || (is_supported_zip(a.ContentType) && is_fully_uploaded(a.State))
+			return used && !downloads_allowed(SOURCE_GITHUB, source_id, a.Name, a.BrowserDownloadURL)
+		})
+		out = append(out, r)
+	}
+	return out
 }
 
 // returns the given Github `release_list` as a list of source updates, classified by
@@ -276,7 +302,7 @@ func process_github_release_list(app *core.App, release_list []GithubRelease, kn
 		// classify 3
 		// download release.json, but only for the latest releases
 		if i == 0 && release_json_asset != nil {
-			source_update_list = classify_using_release_json(app, release_json_asset.BrowserDownloadURL, source_update_list)
+			source_update_list = classify_using_release_json(app, SOURCE_GITHUB, release_json_asset.BrowserDownloadURL, source_update_list)
 		}
 
 		// classify 4
@@ -293,20 +319,24 @@ func process_github_release_list(app *core.App, release_list []GithubRelease, kn
 	return final_source_update_list
 }
 
-// returns the headers for a GitHub API request, authenticated with `GITHUB_TOKEN` when
-// it is set.
+// returns the headers for a GitHub API request.
+// the token is added by the HTTP transport, see `RegisterGithubToken`.
 func github_headers() map[string]string {
-	headers := map[string]string{"Accept": "application/vnd.github+json"}
-	if token := strings.TrimSpace(os.Getenv("GITHUB_TOKEN")); token != "" {
-		headers["Authorization"] = "Bearer " + token
+	return map[string]string{"Accept": "application/vnd.github+json"}
+}
+
+// reads `GITHUB_TOKEN` with `getenv` and, when it is set, has the app send it to GitHub's
+// API and no other host. call it once, as strongbox starts.
+func RegisterGithubToken(app *core.App, getenv func(string) string) {
+	if token := strings.TrimSpace(getenv("GITHUB_TOKEN")); token != "" {
+		app.SetCredential(GITHUB_API_HOST, "Authorization", "Bearer "+token)
 	}
-	return headers
 }
 
 // returns the releases of the GitHub repository `source_id`, newest first.
 // only the first page is fetched, so an addon with very many releases is truncated.
 func download_github_release_list(app *core.App, source_id string) ([]GithubRelease, error) {
-	b, err := download_ok(app, github_release_list_url(source_id), "github", github_headers())
+	b, err := download_ok(app, github_release_list_url(source_id), "github", github_headers(), MAX_API_BYTES)
 	if err != nil {
 		return nil, err
 	}
@@ -326,11 +356,14 @@ func (g *GithubAPI) ParseURL(raw_url string) (string, bool) {
 // returns the updates available from the GitHub repository in `req`.
 // GitHub releases carry their own game tracks, see `process_github_release_list`.
 func (g *GithubAPI) ExpandSummary(app *core.App, req ExpandRequest) ([]SourceUpdate, error) {
+	if err := valid_source_id(SOURCE_GITHUB, req.SourceID); err != nil {
+		return []SourceUpdate{}, err
+	}
 	release_list, err := download_github_release_list(app, req.SourceID)
 	if err != nil {
 		return []SourceUpdate{}, err
 	}
-	return process_github_release_list(app, release_list, req.KnownGameTracks), nil
+	return keep_allowed_downloads(SOURCE_GITHUB, req.SourceID, process_github_release_list(app, allowed_github_assets(req.SourceID, release_list), req.KnownGameTracks)), nil
 }
 
 // returns the newest published release with at least one asset, or `false`.
@@ -350,7 +383,7 @@ func github_release_json_game_tracks(app *core.App, release_list []GithubRelease
 	for _, r := range release_list {
 		for _, a := range r.AssetList {
 			if is_release_json(a) && is_fully_uploaded(a.State) {
-				b, err := download_release_json(app, a.BrowserDownloadURL)
+				b, err := download_release_json(app, SOURCE_GITHUB, a.BrowserDownloadURL)
 				if err != nil {
 					return mapset.NewSet[GameTrackID]()
 				}
@@ -377,7 +410,7 @@ type github_content struct {
 // clj: `github_api.clj/find-gametracks-toc-data`
 func github_toc_game_tracks(app *core.App, source_id string) mapset.Set[GameTrackID] {
 	game_tracks := mapset.NewSet[GameTrackID]()
-	b, err := download_ok(app, fmt.Sprintf("https://api.github.com/repos/%s/contents", source_id), "github", github_headers())
+	b, err := download_ok(app, fmt.Sprintf("https://api.github.com/repos/%s/contents", source_id), "github", github_headers(), MAX_API_BYTES)
 	if err != nil {
 		slog.Debug("failed to list github repository contents", "source-id", source_id, "error", err)
 		return game_tracks
@@ -390,7 +423,11 @@ func github_toc_game_tracks(app *core.App, source_id string) mapset.Set[GameTrac
 		if item.Type != "file" || !strings.HasSuffix(strings.ToLower(item.Name), ".toc") {
 			continue
 		}
-		toc_b, err := download_ok(app, item.DownloadURL, "github", nil)
+		if err := download_url_allowed(SOURCE_GITHUB, item.DownloadURL); err != nil {
+			slog.Warn("skipping .toc file, its download is not on a GitHub host", "source-id", source_id, "file", item.Name, "error", err)
+			continue
+		}
+		toc_b, err := download_ok(app, item.DownloadURL, "github", nil, MAX_SMALL_FILE)
 		if err != nil {
 			continue
 		}
@@ -406,10 +443,14 @@ func github_toc_game_tracks(app *core.App, source_id string) mapset.Set[GameTrac
 // the source ID is taken from the release, correcting the case of `source_id`.
 // clj: `github_api.clj/find-addon`
 func (g *GithubAPI) FindAddon(app *core.App, source_id string) (CatalogueAddon, error) {
+	if err := valid_source_id(SOURCE_GITHUB, source_id); err != nil {
+		return CatalogueAddon{}, err
+	}
 	release_list, err := download_github_release_list(app, source_id)
 	if err != nil {
 		return CatalogueAddon{}, err
 	}
+	release_list = allowed_github_assets(source_id, release_list)
 	latest, ok := find_latest_github_release(release_list)
 	if !ok {
 		return CatalogueAddon{}, fmt.Errorf("%w: github repository %s has no published release with files to install", ErrNotFound, source_id)
@@ -442,7 +483,7 @@ func (g *GithubAPI) FindAddon(app *core.App, source_id string) (CatalogueAddon, 
 		}
 	}
 
-	return CatalogueAddon{
+	return checked_catalogue_addon(CatalogueAddon{
 		URL:             "https://github.com/" + canonical_id,
 		Name:            slugify(repo),
 		Label:           repo,
@@ -452,30 +493,24 @@ func (g *GithubAPI) FindAddon(app *core.App, source_id string) (CatalogueAddon, 
 		Source:          SOURCE_GITHUB,
 		SourceID:        FlexString(canonical_id),
 		GameTrackIDList: sorted_game_tracks(game_tracks),
-	}, nil
+	})
 }
 
 // returns the 'owner/repo' a GitHub repository URL names, and `true`, or `false` when
 // `raw_url` is not a GitHub repository URL.
-// the scheme, a 'www.' prefix, user info, a query, an anchor, a trailing slash and deeper
-// paths are tolerated: "https://www.github.com/Aviana/HealComm/releases?x=1" => "Aviana/HealComm"
+// the URL is read as a URL from input, see `parse_input_url`. a 'www.' prefix, a query, an
+// anchor, a trailing slash and deeper paths are tolerated:
+// "https://www.github.com/Aviana/HealComm/releases?x=1" => "Aviana/HealComm".
+// the source ID must match GitHub's grammar, see `valid_source_id`.
 // clj: `github_api.clj/parse-user-string`
 func github_source_id_from_url(raw_url string) (string, bool) {
-	raw_url = strings.TrimSpace(raw_url)
-	if raw_url == "" {
+	segment_list, ok := source_url_segments(SOURCE_GITHUB, raw_url)
+	if !ok || len(segment_list) < 2 {
 		return "", false
 	}
-	u, err := url.Parse(with_scheme(raw_url))
-	if err != nil {
+	source_id := segment_list[0] + "/" + strings.TrimSuffix(segment_list[1], ".git")
+	if valid_source_id(SOURCE_GITHUB, source_id) != nil {
 		return "", false
 	}
-	host := strings.TrimPrefix(strings.ToLower(u.Hostname()), "www.")
-	if host != "github.com" {
-		return "", false
-	}
-	bits := strings.Split(strings.Trim(u.Path, "/"), "/")
-	if len(bits) < 2 || bits[0] == "" || bits[1] == "" {
-		return "", false
-	}
-	return bits[0] + "/" + strings.TrimSuffix(bits[1], ".git"), true
+	return source_id, true
 }

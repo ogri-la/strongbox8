@@ -30,7 +30,11 @@ import (
 	clone "github.com/huandu/go-clone/generic"
 )
 
-//go:embed tcl-tk/*
+// the scripts the application loads at runtime, and tablelist's copyright notice.
+// development tools, tests, and tablelist's demos and documentation are not embedded.
+//
+//go:embed tcl-tk/tablelist7.6/*.tcl tcl-tk/tablelist7.6/scripts tcl-tk/tablelist7.6/COPYRIGHT.txt
+//go:embed tcl-tk/tablelist-patches tcl-tk/ttk-themes
 var TCLTK_FS embed.FS
 
 // ---
@@ -210,7 +214,7 @@ func (tab *GUITab) RowOption(result_id string, option string) string {
 	if !present {
 		return ""
 	}
-	out, err := tk.MainInterp().EvalAsString(tab.table_widj.Tablelist.Id() + " rowcget " + fkey + " " + option)
+	out, err := tab.table_widj.Tablelist.RowCGet(fkey, option)
 	if err != nil {
 		slog.Error("failed to read row option", "id", result_id, "option", option, "error", err)
 		return ""
@@ -228,7 +232,7 @@ func (tab *GUITab) RowCell(result_id string, column string) string {
 	}
 	for i, col := range tab.column_list {
 		if col.Title == column {
-			out, err := tk.MainInterp().EvalAsString(tab.table_widj.Tablelist.Id() + " cellcget " + fkey + "," + core.IntToString(i) + " -text")
+			out, err := tab.table_widj.Tablelist.CellCGet(fkey+","+core.IntToString(i), "-text")
 			if err != nil {
 				slog.Error("failed to read cell", "id", result_id, "column", column, "error", err)
 				return ""
@@ -297,7 +301,7 @@ func (tab *GUITab) ColumnOption(title string, option string) string {
 	if idx < 0 {
 		return ""
 	}
-	out, err := tk.MainInterp().EvalAsString(fmt.Sprintf("%v columncget %v %v", tab.table_widj.Tablelist.Id(), idx, option))
+	out, err := tab.table_widj.Tablelist.ColumnCGet(core.IntToString(idx), option)
 	if err != nil {
 		slog.Error("failed to read column option", "column", title, "option", option, "error", err)
 		return ""
@@ -315,7 +319,8 @@ func (tab *GUITab) ColumnWidth(title string) int {
 		return 0
 	}
 	script := "if {[%[1]v columncget %[2]v -hide]} {list 0} else {%[1]v columnwidth %[2]v -total}"
-	width, err := tk.MainInterp().EvalAsInt(fmt.Sprintf(script, tab.table_widj.Tablelist.Id(), idx))
+	// unsafe: the script holds only a widget id and a number.
+	width, err := tk.MainInterp().UnsafeEvalAsInt(fmt.Sprintf(script, tab.table_widj.Tablelist.Id(), idx))
 	if err != nil {
 		slog.Error("failed to read column width", "column", title, "error", err)
 		return 0
@@ -337,7 +342,8 @@ func (tab *GUITab) BlankWidth() int {
 			}
 		}
 		set blank`
-	blank, err := tk.MainInterp().EvalAsInt(fmt.Sprintf(script, tab.table_widj.Tablelist.Id()))
+	// unsafe: the script holds only a widget id.
+	blank, err := tk.MainInterp().UnsafeEvalAsInt(fmt.Sprintf(script, tab.table_widj.Tablelist.Id()))
 	if err != nil {
 		slog.Error("failed to read the table's blank width", "error", err)
 		return 0
@@ -498,8 +504,9 @@ func set_hidden(tab *GUITab, to_hide []string, to_show []string) error {
 	if len(to_hide) == 0 && len(to_show) == 0 {
 		return nil
 	}
-	script := fmt.Sprintf("::bw::tablelist::set_hidden %s {%s} {%s}", tab.table_widj.Tablelist.Id(), strings.Join(to_hide, " "), strings.Join(to_show, " "))
-	return tk.MainInterp().Eval(script)
+	script := fmt.Sprintf("::bw::tablelist::set_hidden %s %s %s", tab.table_widj.Tablelist.Id(), tk.QuoteList(to_hide), tk.QuoteList(to_show))
+	// unsafe: the script holds a widget id and quoted row keys.
+	return tk.MainInterp().UnsafeEval(script)
 }
 
 // hides and shows the given result rows for a search, and records them as hidden or not.
@@ -573,7 +580,7 @@ func (tab *GUITab) SetTitle(title string) {
 // hides or shows the column at `idx` of `tree`, when it is not already so.
 // must be called on the Tk thread.
 func set_column_hidden(tree *tk.Tablelist, idx int, hide bool) {
-	current, err := tk.MainInterp().EvalAsString(fmt.Sprintf("%v columncget %v -hide", tree.Id(), idx))
+	current, err := tree.ColumnCGet(core.IntToString(idx), "-hide")
 	if err != nil {
 		slog.Error("failed to read whether a column is hidden", "column", idx, "error", err)
 		return
@@ -603,9 +610,13 @@ func set_column_widths(tree *tk.Tablelist, idx int, col UIColumn) {
 // at `to`, see `insert_placeholder_row`.
 // must be called on the Tk thread.
 func move_placeholder_text(tab *GUITab, from int, to int) {
-	script := "%[1]v cellconfigure %[2]v,%[3]v -text {}; %[1]v cellconfigure %[2]v,%[4]v -text ..."
+	tree := tab.table_widj.Tablelist
 	for result_id, fkey := range tab.placeholder_rows {
-		if _, err := tk.MainInterp().EvalAsString(fmt.Sprintf(script, tab.table_widj.Tablelist.Id(), fkey, from, to)); err != nil {
+		err := tree.CellConfigure(fkey+","+core.IntToString(from), map[string]string{"text": ""})
+		if err == nil {
+			err = tree.CellConfigure(fkey+","+core.IntToString(to), map[string]string{"text": "..."})
+		}
+		if err != nil {
 			slog.Error("failed to move placeholder text", "result-id", result_id, "error", err)
 		}
 	}
@@ -647,7 +658,7 @@ func apply_column_layout(tab *GUITab) {
 	}
 
 	tree_col := first_visible_index(hide_list)
-	old_tree_col, err := tk.MainInterp().EvalAsInt(tree.Id() + " cget -treecolumn")
+	old_tree_col, err := tree.TreeColumnIndex()
 	if err != nil {
 		slog.Error("failed to read the tree column", "error", err)
 	} else if old_tree_col != tree_col {
@@ -725,7 +736,7 @@ func insert_placeholder_row(tab *GUITab, result_id string, parent_fkey string) b
 		cells = []string{""}
 	}
 	// the text goes in the column with the expand controls, the first visible one
-	tree_col, err := tk.MainInterp().EvalAsInt(tab.table_widj.Tablelist.Id() + " cget -treecolumn")
+	tree_col, err := tab.table_widj.Tablelist.TreeColumnIndex()
 	if err != nil || tree_col >= len(cells) {
 		tree_col = 0
 	}
@@ -806,15 +817,7 @@ func build_edit_menu() []core.MenuItem {
 		}
 	*/
 
-	if core.Debug() {
-		menuitem_list = append(menuitem_list, core.MENU_SEP)
-		menuitem_list = append(menuitem_list, core.MenuItem{Name: "Theme Editor", Fn: func(app *core.App) {
-			_, err := tk.MainInterp().EvalAsString(`theme_editor::toggle_embedded_editor`)
-			if err != nil {
-				slog.Error("failed to toggle theme editor", "error", err)
-			}
-		}})
-	}
+	menuitem_list = append(menuitem_list, theme_editor_menu_items()...)
 
 	return menuitem_list
 }
@@ -912,7 +915,7 @@ func build_menu(gui *GUIUI, parent tk.Widget) *tk.Menu {
 	final_menu = core.MergeMenus(final_menu, post_menu_data)
 
 	menu_bar := tk.NewMenu(parent)
-	for menu_idx, menu := range final_menu {
+	for _, menu := range final_menu {
 		submenu := menu_bar.AddNewSubMenu(menu.Name)
 		submenu.SetTearoff(false)
 
@@ -966,20 +969,17 @@ func build_menu(gui *GUIUI, parent tk.Widget) *tk.Menu {
 		if len(service_entries) > 0 {
 			// re-evaluated each time the menu opens, so entries follow app state without
 			// rebuilding the menu.
-			post_cmd := fmt.Sprintf("bw_menu_postcommand_%d", menu_idx)
-			_, err := tk.MainInterp().CreateAction(post_cmd, func([]string) {
+			err := submenu.OnPostCommand(func() {
 				for idx, service := range service_entries {
 					state := "normal"
 					if !service.IsApplicable(gui.App(), nil) {
 						state = "disabled"
 					}
-					tk.MainInterp().Eval(fmt.Sprintf("%s entryconfigure %d -state %s", submenu.Id(), idx, state))
+					submenu.SetEntryState(idx, state)
 				}
 			})
 			if err != nil {
 				slog.Error("failed to create menu post command", "menu", menu.Name, "error", err)
-			} else {
-				tk.MainInterp().Eval(fmt.Sprintf("%s configure -postcommand %s", submenu.Id(), post_cmd))
 			}
 		}
 	}
@@ -1309,7 +1309,7 @@ func AddTab(gui *GUIUI, title string, viewfn core.ViewFilter) {
 		// you can't select multiple rows then right-click a row that isn't selected. that deselects them.
 		if !widj.SelectionIncludes("active") {
 			// current row not selected, clears all selected from start (0) to end
-			widj.SelectionClear("0 end")
+			widj.SelectionClearRange("0", "end")
 			// then select just the right-clicked row
 			widj.SelectionSet("active")
 		}
@@ -1682,13 +1682,13 @@ func update_row_in_tree(gui *GUIUI, tab *GUITab, snapshot map[string]core.Result
 // returns the full keys of every row below the row `fullkey`, depth first.
 // must be called on the Tk thread.
 func descendant_keys(tab *GUITab, fullkey string) []string {
-	out, err := tk.MainInterp().EvalAsString(tab.table_widj.Tablelist.Id() + " childkeys " + fullkey)
+	children, err := tab.table_widj.Tablelist.ChildKeys(fullkey)
 	if err != nil {
 		slog.Error("failed to list child rows", "fullkey", fullkey, "error", err)
 		return nil
 	}
 	key_list := []string{}
-	for _, child := range strings.Fields(out) {
+	for _, child := range children {
 		key_list = append(key_list, child)
 		key_list = append(key_list, descendant_keys(tab, child)...)
 	}
@@ -1742,12 +1742,14 @@ func (gui *GUIUI) RebuildMenu() {
 // Ctrl+Backspace does nothing.
 func (gui *GUIUI) ApplyTablelistStyling() {
 	gui.TkSync(func() {
-		_, err := tk.MainInterp().EvalAsString("ttk::theme::parade::apply_tablelist_styling")
+		// unsafe: the script is a constant.
+		_, err := tk.MainInterp().UnsafeEvalAsString("ttk::theme::parade::apply_tablelist_styling")
 		if err != nil {
 			slog.Warn("Failed to apply tablelist styling", "error", err)
 		}
 
-		_, err = tk.MainInterp().EvalAsString(`
+		// unsafe: the script is a constant.
+		_, err = tk.MainInterp().UnsafeEvalAsString(`
 			foreach class {Entry TEntry} {
 				bind $class <Control-Key-a> {%W selection range 0 end; break}
 				bind $class <Control-BackSpace> {
@@ -1826,8 +1828,7 @@ func NewWindow(gui *GUIUI) *Window {
 	// the notebook is considered the 'main' content area
 	mw.tabber = tk.NewNotebook(paned)
 
-	// will hold the theme editor when/if we init it
-	mw.theme_editor_frame = tk.NewFrame(paned)
+	mw.theme_editor_frame = new_theme_editor_frame(paned)
 
 	main_content_weight := 4
 	paned.AddWidget(mw.tabber, main_content_weight)
@@ -1839,64 +1840,6 @@ func NewWindow(gui *GUIUI) *Window {
 	vbox.AddWidgetEx(mw.status_bar, tk.FillX, false, 0)
 
 	return mw
-}
-
-func (gui *GUIUI) configure_embedded_theme_editor() {
-	slog.Info("configuring embedded theme editorig")
-
-	// the app is essentially split into two areas, the 'main content' and the 'theme editor'.
-	// this is the path to where we display the theme editor.
-	parent_path := gui.mw.theme_editor_frame.Id()
-
-	tcl_tk_path := filepath.Join(gui.app.DataDir(), "tcl-tk")
-	parade_theme_path := filepath.Join(tcl_tk_path, "ttk-themes", "parade")
-	theme_editor_fs_path := filepath.Join(tcl_tk_path, "theme-editor.tcl")
-	theme_editor_content, err := os.ReadFile(theme_editor_fs_path)
-	if err != nil {
-		slog.Error("cannot find theme editor", "path", theme_editor_fs_path, "error", err)
-		panic("programming error")
-	}
-
-	// eval that source file
-	_, err = tk.MainInterp().EvalAsString(string(theme_editor_content))
-	if err != nil {
-		slog.Error("failed to source theme editor", "error", err)
-		panic("programming error")
-	}
-
-	// create the editor and tell it who it's parent is
-	// pass the repository path so theme editor can save to source files
-	cwd, err := os.Getwd()
-	if err != nil {
-		slog.Error("failed to get working directory", "error", err)
-		panic(err)
-	}
-	// Go up one level from ./strongbox to repository root (./strongbox2)
-	repo_path := filepath.Dir(cwd)
-
-	tcl_command := fmt.Sprintf(`
-		# when executed the cwd for parade.tcl code will be whatever dir strongbox was executed from,
-		# preventing 'source parade-overrides.tcl'. this hack ensures that the theme editor can find the file.
-		cd "%s"
-		if {[namespace exists theme_editor]} {
-			if {[info commands theme_editor::create_embedded_editor] ne ""} {
-				set ::theme_editor::tcl_source_dir {%s}
-				theme_editor::create_embedded_editor %s
-			} else {
-				puts "ERROR: create_embedded_editor command not found"
-				exit 1
-			}
-		} else {
-			puts "ERROR: theme_editor namespace not found"
-			exit 1
-		}
-	`, parade_theme_path, repo_path, parent_path)
-
-	result, err := tk.MainInterp().EvalAsString(tcl_command)
-	if err != nil {
-		slog.Error("failed to launch embedded theme editor", "error", err, "result", result)
-		panic("programming error")
-	}
 }
 
 // a unit of work for the service worker: a fn to run and a `done` callback to handle its
@@ -2302,7 +2245,8 @@ func (gui *GUIUI) Start() *sync.WaitGroup {
 		// where custom tcl/tk code can be loaded.
 		tk.SetAutoPath(tcl_tk_path)
 
-		_, err := tk.MainInterp().EvalAsString(`
+		// unsafe: the script is a constant.
+		_, err := tk.MainInterp().UnsafeEvalAsString(`
 # has no package
 #source tcl-tk/widgettree/widgettree.tcl # disabled 2024-09-15: 'invalid command name "console"'
 
@@ -2316,7 +2260,8 @@ func (gui *GUIUI) Start() *sync.WaitGroup {
 set ::tk::scalingPct 100`)
 		core.PanicOnErr(err)
 
-		_, err = tk.MainInterp().EvalAsString(`
+		// unsafe: the script is a constant.
+		_, err = tk.MainInterp().UnsafeEvalAsString(`
 package require Tablelist 7.6`)
 		core.PanicOnErr(err) // "panic: error: NULL main window" happens here
 
@@ -2328,7 +2273,8 @@ package require Tablelist 7.6`)
 			}
 		})
 		core.PanicOnErr(err)
-		_, err = tk.MainInterp().EvalAsString(`
+		// unsafe: the script is a constant.
+		_, err = tk.MainInterp().UnsafeEvalAsString(`
 proc ::bw::bgerror {msg options} {
     ::bw::log_background_error $msg [dict get $options -errorinfo]
     # an error between a table's setbusycursor and restorecursor would leave the busy
@@ -2349,7 +2295,8 @@ interp bgerror {} ::bw::bgerror`)
 		// changes to tablelist's behaviour, see the file for each.
 		// `BW_TABLELIST_PATCHES=0` in the environment runs tablelist as shipped, for comparison.
 		if os.Getenv("BW_TABLELIST_PATCHES") != "0" {
-			_, err = tk.MainInterp().EvalAsString("source " + tk.Quote(filepath.Join(tcl_tk_path, "tablelist-patches", "patches.tcl")))
+			// unsafe: the script is a constant and a quoted path.
+			_, err = tk.MainInterp().UnsafeEvalAsString("source " + tk.Quote(filepath.Join(tcl_tk_path, "tablelist-patches", "patches.tcl")))
 			core.PanicOnErr(err)
 		}
 
@@ -2369,7 +2316,7 @@ interp bgerror {} ::bw::bgerror`)
 			mw := NewWindow(gui)
 			gui.mw = mw
 
-			gui.configure_embedded_theme_editor()
+			gui.configure_theme_editor()
 
 			mw.SetTitle(gui.App().State().GetKeyVal("bw.app.name"))
 			mw.Center(nil)

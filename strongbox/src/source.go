@@ -5,6 +5,7 @@ import (
 	"bw/http_utils"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"slices"
@@ -37,6 +38,9 @@ type AddonSource interface {
 
 	// returns the updates available for the addon in `req`, newest first.
 	ExpandSummary(app *core.App, req ExpandRequest) ([]SourceUpdate, error)
+
+	// returns the hosts this source's API, downloads and download redirects use.
+	Hosts() []string
 }
 
 // the hosts updates can come from, by source.
@@ -49,6 +53,88 @@ var SOURCE_MAP = map[Source]AddonSource{
 
 // the hosts URLs are tried against, in order.
 var SOURCE_ORDER = []Source{SOURCE_GITHUB, SOURCE_GITLAB, SOURCE_WOWI}
+
+// the hosts of the default catalogue locations.
+var CATALOGUE_HOSTS = []string{"raw.githubusercontent.com"}
+
+// returns every host strongbox may contact, sorted.
+// the list is fixed in the application and never taken from catalogues or host responses.
+func AllowedHosts() []string {
+	host_set := mapset.NewSet(CATALOGUE_HOSTS...)
+	host_set.Add(GITHUB_API_HOST) // checking for a newer strongbox
+	for _, host := range SOURCE_MAP {
+		host_set.Append(host.Hosts()...)
+	}
+	host_list := host_set.ToSlice()
+	slices.Sort(host_list)
+	return host_list
+}
+
+// returns nil when `raw_url` uses HTTPS and names one of `host_list`, otherwise an error
+// naming the URL and the reason.
+func url_allowed(host_list []string, raw_url string) error {
+	u, err := url.Parse(raw_url)
+	if err != nil {
+		return fmt.Errorf("%w: %v", http_utils.ErrEgressRefused, err)
+	}
+	policy := http_utils.NewEgressPolicy()
+	policy.AllowHosts(host_list...)
+	return policy.Check(u)
+}
+
+// returns nil when `raw_url` uses HTTPS and names one of the hosts of `source`, otherwise
+// an error naming the URL and the reason.
+// a URL taken from one host's response may then never send strongbox to another host.
+func download_url_allowed(source Source, raw_url string) error {
+	host, err := addon_source(source)
+	if err != nil {
+		return err
+	}
+	return url_allowed(host.Hosts(), raw_url)
+}
+
+// returns `true` when every URL in `url_list` that is not empty is on a host of `source`.
+// a URL that is not is logged at WARN with the addon's `source_id`, the asset `name` and
+// the URL's host: the host's response points somewhere strongbox does not go.
+// used before assets are classified, so an asset that will not be downloaded cannot change
+// how the others are classified.
+func downloads_allowed(source Source, source_id string, name string, url_list ...string) bool {
+	for _, raw_url := range url_list {
+		if raw_url == "" {
+			continue
+		}
+		if err := download_url_allowed(source, raw_url); err != nil {
+			host := ""
+			if u, parse_err := url.Parse(raw_url); parse_err == nil {
+				host = u.Hostname()
+			}
+			slog.Warn("excluding asset, its download is not on a host of its source",
+				"source", source, "source-id", source_id, "asset", name, "host", host, "error", err)
+			return false
+		}
+	}
+	return true
+}
+
+// returns the updates in `sul` whose download URL belongs to `source`.
+// each excluded update is logged at WARN with the addon's `source_id` and the URL's host:
+// the host's response points somewhere strongbox does not go.
+func keep_allowed_downloads(source Source, source_id string, sul []SourceUpdate) []SourceUpdate {
+	kept := []SourceUpdate{}
+	for _, su := range sul {
+		if err := download_url_allowed(source, su.DownloadURL); err != nil {
+			host := ""
+			if u, parse_err := url.Parse(su.DownloadURL); parse_err == nil {
+				host = u.Hostname()
+			}
+			slog.Warn("excluding update, its download is not on a host of its source",
+				"source", source, "source-id", source_id, "asset", su.AssetName, "host", host, "error", err)
+			continue
+		}
+		kept = append(kept, su)
+	}
+	return kept
+}
 
 var ErrUnsupportedSource = errors.New("unsupported source")
 var ErrNotFound = errors.New("not found")
@@ -142,7 +228,7 @@ func response_error(resp *http_utils.ResponseWrapper, host string) error {
 	case status == http.StatusNotFound:
 		return fmt.Errorf("%w: %s responded with HTTP 404", ErrNotFound, host)
 	case status == http.StatusForbidden && host == "github" && resp.Header.Get("X-RateLimit-Remaining") == "0":
-		return errors.New("github: we've exceeded our request quota and have been blocked for an hour. setting GITHUB_TOKEN raises the quota")
+		return errors.New("github: we've exceeded our request quota and have been blocked for an hour. setting GITHUB_TOKEN before starting strongbox raises the quota")
 	case status == http.StatusTooManyRequests:
 		return fmt.Errorf("%s: too many requests, try again later", host)
 	case status >= 500:
@@ -153,8 +239,8 @@ func response_error(resp *http_utils.ResponseWrapper, host string) error {
 }
 
 // returns the body of `url` from `host`, or an error for a failed request or response.
-func download_ok(app *core.App, url string, host string, headers map[string]string) ([]byte, error) {
-	resp, err := app.Download(url, headers)
+func download_ok(app *core.App, url string, host string, headers map[string]string, max_size int64) ([]byte, error) {
+	resp, err := app.Download(url, headers, max_size)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", host, err)
 	}

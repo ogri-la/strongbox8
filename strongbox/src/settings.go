@@ -220,10 +220,18 @@ func NewSettings() Settings {
 type Issue struct {
 	Level   slog.Level
 	Message string
+
+	// the issue discarded part of the input, such as a catalogue entry.
+	Discarded bool
 }
 
 func debug_issue(format string, args ...any) Issue {
 	return Issue{Level: slog.LevelDebug, Message: fmt.Sprintf(format, args...)}
+}
+
+// returns a DEBUG issue for input that was discarded.
+func discard_issue(format string, args ...any) Issue {
+	return Issue{Level: slog.LevelDebug, Message: fmt.Sprintf(format, args...), Discarded: true}
 }
 
 func warn_issue(format string, args ...any) Issue {
@@ -626,11 +634,20 @@ func validate_settings(settings Settings, available func(path string) bool) (Set
 	cl_list := []CatalogueLocation{}
 	seen_names := mapset.NewSet[string]()
 	for _, cl := range settings.CatalogueLocationList {
+		source, source_err := parse_input_url(cl.Source)
+		if source_err == nil {
+			cl.Source = source.String()
+			source_err = url_allowed(CATALOGUE_HOSTS, cl.Source)
+		}
 		switch {
 		case strings.TrimSpace(cl.Name) == "":
 			issue_list = append(issue_list, warn_issue("discarding catalogue location with no name"))
-		case !strings.HasPrefix(cl.Source, "https://"):
-			issue_list = append(issue_list, warn_issue("discarding catalogue location '%s', its source is not an https URL: %s", cl.Name, cl.Source))
+		case valid_slug(cl.Name, 128) != nil:
+			issue_list = append(issue_list, warn_issue("discarding catalogue location %q: name: %v", cl.Name, valid_slug(cl.Name, 128)))
+		case valid_text(cl.Label, 128, false) != nil:
+			issue_list = append(issue_list, warn_issue("discarding catalogue location %q: label: %v", cl.Name, valid_text(cl.Label, 128, false)))
+		case source_err != nil:
+			issue_list = append(issue_list, warn_issue("discarding catalogue location %q: %v", cl.Name, source_err))
 		case seen_names.Contains(cl.Name):
 			issue_list = append(issue_list, warn_issue("discarding duplicate catalogue location: %s", cl.Name))
 		default:

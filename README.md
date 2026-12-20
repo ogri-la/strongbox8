@@ -59,6 +59,9 @@ cd strongbox8
 ./manage.sh build
 ```
 
+`./manage.sh build` includes the theme editor, a development tool. A plain `go build`, and every
+release, leaves it out; add `-tags themeeditor` to include it.
+
 There is a [Dockerfile](https://github.com/ogri-la/strongbox8/blob/master/Dockerfile) for building binaries across 
 architectures that may help. It can be built with:
 

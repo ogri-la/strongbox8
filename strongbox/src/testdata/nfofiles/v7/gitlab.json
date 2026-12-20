@@ -1,0 +1,15 @@
+{
+  "installed-version": "v1.0-0-gddcb65a",
+  "name": "nitro",
+  "group-id": "https://gitlab.com/woblight/nitro",
+  "primary?": true,
+  "source": "gitlab",
+  "source-id": "woblight/nitro",
+  "installed-game-track": "retail",
+  "source-map-list": [
+    {
+      "source": "gitlab",
+      "source-id": "woblight/nitro"
+    }
+  ]
+}
