@@ -17,6 +17,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sort"
 	"strconv"
@@ -2227,6 +2228,10 @@ func (gui *GUIUI) Start() *sync.WaitGroup {
 
 	// tcl/tk init
 	go func() {
+		// Tcl state belongs to the OS thread that creates the interpreter. Without the lock,
+		// the scheduler can move this goroutine to another thread between `tk.Init` and
+		// `tk.MainLoop`, and an eval there fails or crashes inside Tcl.
+		runtime.LockOSThread()
 		err = tk.Init()
 		if err != nil {
 			slog.Error("failed to init tk", "error", err)
