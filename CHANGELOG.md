@@ -6,6 +6,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## 8.0.0-alpha.5 - 2026-12-21
+
 ### Added
 
 * gui, table columns fill the available width (bw)
@@ -60,6 +62,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 * strongbox, an install over an addon whose nfo file is invalid is refused, even from a zip, so the file is kept
 * strongbox, a user catalogue that held CurseForge or Tukui entries is copied before it is next written
 * strongbox, nfo keys are compared exactly and may appear once
+* `./manage.sh setup` clones `atk` when it is missing
 
 ### Removed
 
@@ -76,6 +79,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 * gui, a row's expand control is in the first visible column (bw)
 * gui, right-sizing a column with a fixed width and a maximum width no longer fails and leaves a busy cursor (bw)
     - a Tcl error no longer leaves a table's busy cursor on
+* gui, the GUI no longer crashes at random on start-up (bw)
+* updating a result no longer changes earlier copies of the application state (bw)
+* strongbox, matching addons against the catalogue no longer overwrites update checks running at the same time
+* strongbox, stars added while the user catalogue refreshes are no longer lost
+* strongbox, an updated addon keeps its catalogue match
+* strongbox, a failed reload after an update no longer leaves the addon marked busy
+* strongbox, game track guessing matches `wotlk` and `tbc` as whole words only
+* strongbox, addons directory paths in the settings are stored in a normalised form
+* strongbox, a `release.json` response with an HTTP error status is no longer parsed
 
 ## 8.0.0-alpha.4 - 2026-11-14
 
