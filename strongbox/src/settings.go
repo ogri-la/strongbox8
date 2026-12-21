@@ -614,6 +614,8 @@ func validate_settings(settings Settings, available func(path string) bool) (Set
 			issue_list = append(issue_list, warn_issue("discarding addons dir with no path"))
 		case !filepath.IsAbs(ad.Path):
 			issue_list = append(issue_list, warn_issue("discarding addons dir, its path is not absolute: %s", ad.Path))
+		case filesystem_root(ad.Path):
+			issue_list = append(issue_list, warn_issue("discarding addons dir, its path is a filesystem root: %s", ad.Path))
 		case !SUPPORTED_GAME_TRACKS.Contains(ad.GameTrackID):
 			issue_list = append(issue_list, warn_issue("discarding addons dir, its game track '%s' is not supported: %s", ad.GameTrackID, ad.Path))
 		case seen_paths.Contains(filepath.Clean(ad.Path)):
