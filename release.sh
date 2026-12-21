@@ -25,6 +25,22 @@ for tool in "${required_tools[@]}"; do
     fi
 done
 
+# fails when the binary at "$1" was built with the theme editor, a development tool that
+# releases do not have. checks the build tags and the editor's embedded Tcl.
+check_no_theme_editor() {
+    local binary="$1"
+    local build_info
+    build_info="$(go version -m "$binary")"
+    if grep --quiet -- '-tags=.*themeeditor' <<< "$build_info"; then
+        echo "ERROR: $binary was built with the 'themeeditor' tag"
+        return 1
+    fi
+    if grep --quiet --binary-files=text --fixed-strings 'namespace eval theme_editor' "$binary"; then
+        echo "ERROR: $binary holds the theme editor's Tcl"
+        return 1
+    fi
+}
+
 ./manage.sh clean
 
 git config --global --add safe.directory /app/atk
@@ -82,6 +98,7 @@ for GOOS in "${platforms[@]}"; do
                -ldflags="$ldflags" \
                $trimpath \
                -o "$output_path"
+            check_no_theme_editor "strongbox/$output_path"
             sha256sum "strongbox/$output_path" > "strongbox/${output_path}.sha256"
 
             # arm64 is not compressed until upx supports win64/arm64, see 'Compress arm64 release binaries' in TODO.md.

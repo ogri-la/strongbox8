@@ -33,11 +33,30 @@ func Test_install_scripts__runtime_scripts_only(t *testing.T) {
 	assert.NoDirExists(t, filepath.Join(tcltk_dir, "tests"))
 }
 
-// release builds never ask for the theme editor.
+// returns the `go build` command in the shell script `script`, with its continuation lines.
+func go_build_command(script string) string {
+	_, after, found := strings.Cut(script, "go build")
+	if !found {
+		return ""
+	}
+	command := "go build"
+	for line := range strings.Lines(after) {
+		command += line
+		if !strings.HasSuffix(strings.TrimRight(line, " \t\n"), "\\") {
+			break
+		}
+	}
+	return command
+}
+
+// release builds never ask for the theme editor, and check each binary for it.
 func Test_release_build__no_theme_editor(t *testing.T) {
 	given, err := os.ReadFile(filepath.Join("..", "..", "release.sh"))
 	require.NoError(t, err)
-	require.Contains(t, string(given), "go build", "release.sh no longer builds with `go build`; update this test")
-	assert.NotContains(t, string(given), "themeeditor")
-	assert.False(t, strings.Contains(string(given), "-tags"), "release.sh passes build tags; check none of them is `themeeditor`")
+	actual := go_build_command(string(given))
+	require.NotEmpty(t, actual, "release.sh no longer builds with `go build`; update this test")
+	assert.Contains(t, actual, "-o ", "the whole `go build` command is read")
+	assert.NotContains(t, actual, "themeeditor")
+	assert.False(t, strings.Contains(actual, "-tags"), "release.sh passes build tags; check none of them is `themeeditor`")
+	assert.Contains(t, string(given), `check_no_theme_editor "strongbox/$output_path"`, "each release binary is checked")
 }
