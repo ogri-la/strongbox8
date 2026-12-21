@@ -104,6 +104,33 @@ func Test_AddAddonsDir__relative(t *testing.T) {
 	assert.Empty(t, FindSettings(app).AddonsDirList)
 }
 
+// a filesystem root is refused: strongbox would manage every directory beneath it.
+func Test_AddAddonsDir__filesystem_root(t *testing.T) {
+	app := test_app_with_settings(t, NewSettings())
+	given := filepath.VolumeName(t.TempDir()) + string(filepath.Separator) // "/", `C:\`
+	err := AddAddonsDir(app, given)
+	assert.ErrorContains(t, err, "root")
+	assert.Empty(t, FindSettings(app).AddonsDirList)
+}
+
+func Test_filesystem_root(t *testing.T) {
+	cases := []struct {
+		given    string
+		expected bool
+	}{
+		{"/", true},
+		{"//", true},
+		{"/..", true},
+		{"/tmp", false},
+		{"/tmp/..", true},
+		{"/games/wow/_retail_/Interface/AddOns", false},
+	}
+	for _, c := range cases {
+		actual := filesystem_root(c.given)
+		assert.Equal(t, c.expected, actual, c.given)
+	}
+}
+
 // the addons dir's link is a file URL, with characters that are special in URLs escaped.
 func Test_AddonsDir_ItemMap__url(t *testing.T) {
 	actual := MakeAddonsDir("/games/WoW #1/?x/AddOns").ItemMap()[core.ITEM_FIELD_URL]

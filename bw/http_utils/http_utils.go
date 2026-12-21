@@ -239,9 +239,9 @@ func SecureCacheDir(dir string) error {
 type FileCachingRequest struct {
 	Dir    string               // the cache directory. empty disables caching.
 	MaxAge time.Duration        // zero is `DEFAULT_CACHE_MAX_AGE`
-	Next   http.RoundTripper    // makes the real requests. nil is `DefaultTransport()`
+	Next   http.RoundTripper    // makes the real requests. nil refuses every request
 	Now    func() time.Time     // nil is `time.Now`
-	Allow  func(*url.URL) error // checks each requested URL and redirect target. nil allows all
+	Allow  func(*url.URL) error // checks each requested URL and redirect target. nil refuses every request
 }
 
 func (x *FileCachingRequest) max_age() time.Duration {
@@ -256,13 +256,6 @@ func (x *FileCachingRequest) now() time.Time {
 		return time.Now()
 	}
 	return x.Now()
-}
-
-func (x *FileCachingRequest) next() http.RoundTripper {
-	if x.Next == nil {
-		x.Next = DefaultTransport()
-	}
-	return x.Next
 }
 
 // limit global concurrent HTTP requests
@@ -289,11 +282,36 @@ func is_redirect(status int) bool {
 	return false
 }
 
+// a missing `Allow` is a wiring defect and refuses the request.
 func (x *FileCachingRequest) allow(u *url.URL) error {
 	if x.Allow == nil {
-		return nil
+		return fmt.Errorf("%w: %s: no egress check is configured", ErrEgressRefused, u.Redacted())
 	}
 	return x.Allow(u)
+}
+
+// the response header a cache entry records each redirect target's origin in, so a cached
+// read checks them against `Allow` as the real request did.
+// only the scheme, host and port are recorded: a path or query may hold a signed token.
+const cache_via_header = "X-Bw-Cache-Via"
+
+// returns the scheme, host and port of `u`, the parts `Allow` checks.
+func url_origin(u *url.URL) string {
+	return (&url.URL{Scheme: u.Scheme, Host: u.Host}).String() // "https://cdn.example.org"
+}
+
+// returns nil when each redirect origin recorded in the cached response `resp` is allowed.
+func (x *FileCachingRequest) allow_cached(resp *http.Response) error {
+	for _, origin := range resp.Header.Values(cache_via_header) {
+		u, err := url.Parse(origin)
+		if err != nil {
+			return err
+		}
+		if err := x.allow(u); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // returns the GET request for the redirect target `target` of `req`.
@@ -312,31 +330,38 @@ func redirect_request(req *http.Request, target *url.URL) (*http.Request, error)
 	return next_req, nil
 }
 
-// makes `req` through `Next`, following up to `MAX_REDIRECTS` redirects.
+// makes `req` through `Next`, following up to `MAX_REDIRECTS` redirects, and returns the
+// final response with the redirect targets in the order they were requested.
 // each redirect target is checked with `Allow` before it is requested.
-func (x *FileCachingRequest) follow(req *http.Request) (*http.Response, error) {
-	resp, err := x.next().RoundTrip(req)
-	for hops := 0; err == nil && is_redirect(resp.StatusCode); hops++ {
+// a missing `Next` is a wiring defect and refuses the request.
+func (x *FileCachingRequest) follow(req *http.Request) (*http.Response, []*url.URL, error) {
+	if x.Next == nil {
+		return nil, nil, fmt.Errorf("%w: %s: no transport is configured", ErrEgressRefused, req.URL.Redacted())
+	}
+	hop_list := []*url.URL{}
+	resp, err := x.Next.RoundTrip(req)
+	for err == nil && is_redirect(resp.StatusCode) {
 		resp.Body.Close()
-		if hops == MAX_REDIRECTS {
-			return nil, fmt.Errorf("too many redirects: %s", req.URL.Redacted())
+		if len(hop_list) == MAX_REDIRECTS {
+			return nil, nil, fmt.Errorf("too many redirects: %s", req.URL.Redacted())
 		}
 		target, loc_err := resp.Location()
 		if loc_err != nil {
-			return nil, fmt.Errorf("redirected without a location: %w", loc_err)
+			return nil, nil, fmt.Errorf("redirected without a location: %w", loc_err)
 		}
 		if err := x.allow(target); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		slog.Debug("request redirected", "requested-url", req.URL.Redacted(), "redirected-to", target.Redacted())
 		next_req, req_err := redirect_request(req, target)
 		if req_err != nil {
-			return nil, req_err
+			return nil, nil, req_err
 		}
+		hop_list = append(hop_list, target)
 		req = next_req
-		resp, err = x.next().RoundTrip(req)
+		resp, err = x.Next.RoundTrip(req)
 	}
-	return resp, err
+	return resp, hop_list, err
 }
 
 // writes `b` to the cache entry `path` in `dir`, readable only by the user.
@@ -367,7 +392,8 @@ func write_cache_entry(dir string, path string, b []byte) error {
 // the URL is checked with `Allow` before the cache is read, so an entry for a URL that is
 // no longer allowed is not served.
 // redirects are followed here and the final response is stored under the original cache
-// key, so a redirected file such as a `release.json` still caches.
+// key, so a redirected file such as a `release.json` still caches. the entry records each
+// redirect target's origin, and is not served when one is no longer allowed.
 // error responses, non-2xx responses, requests marked with `NoCache` and requests without a
 // maximum size are never cached. a body to cache is read within the request's maximum,
 // see `Download`, so the cache never holds more than the caller allowed.
@@ -385,8 +411,13 @@ func (x *FileCachingRequest) RoundTrip(req *http.Request) (*http.Response, error
 	if caching && !cache_expired(cache_path, x.max_age(), x.now()) {
 		cached_resp, err := read_cache_entry(x.Dir, cache_key)
 		if err == nil {
-			slog.Debug("HTTP GET cache HIT", "url", req.URL.Redacted(), "cache-path", cache_path)
-			return cached_resp, nil
+			if allow_err := x.allow_cached(cached_resp); allow_err != nil {
+				slog.Debug("HTTP GET cache entry not served", "url", req.URL.Redacted(), "error", allow_err)
+			} else {
+				slog.Debug("HTTP GET cache HIT", "url", req.URL.Redacted(), "cache-path", cache_path)
+				cached_resp.Header.Del(cache_via_header)
+				return cached_resp, nil
+			}
 		}
 	}
 	slog.Debug("HTTP GET cache MISS", "url", req.URL.Redacted(), "caching", caching)
@@ -394,10 +425,11 @@ func (x *FileCachingRequest) RoundTrip(req *http.Request) (*http.Response, error
 	take_http_token()
 	defer release_http_token()
 
-	resp, err := x.follow(req)
+	resp, hop_list, err := x.follow(req)
 	if err != nil {
 		return nil, err
 	}
+	resp.Header.Del(cache_via_header)
 
 	if !caching || resp.StatusCode > 299 {
 		return resp, nil
@@ -415,7 +447,11 @@ func (x *FileCachingRequest) RoundTrip(req *http.Request) (*http.Response, error
 	resp.Body = io.NopCloser(bytes.NewReader(body))
 	resp.ContentLength = int64(len(body))
 
+	for _, hop := range hop_list {
+		resp.Header.Add(cache_via_header, url_origin(hop))
+	}
 	dumped_bytes, err := httputil.DumpResponse(resp, true)
+	resp.Header.Del(cache_via_header)
 	if err != nil {
 		slog.Warn("failed to dump response to bytes", "error", err)
 		return resp, nil
@@ -437,6 +473,7 @@ func (x *FileCachingRequest) RoundTrip(req *http.Request) (*http.Response, error
 		slog.Warn("failed to read cache file", "error", err)
 		return resp, nil
 	}
+	cached_resp.Header.Del(cache_via_header)
 	return cached_resp, nil
 }
 

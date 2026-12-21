@@ -182,6 +182,17 @@ func Test_LoadAllInstalledAddons__legacy_explicitly_unignored(t *testing.T) {
 	assert.False(t, actual[0].IsIgnored)
 }
 
+func Test_LoadAllInstalledAddons__legacy_object_explicitly_unignored(t *testing.T) {
+	ad := test_addons_dir(t)
+	given := `{"installed-version": "9.0.2", "name": "bequiet", "group-id": "https://www.curseforge.com/wow/addons/bequiet",
+		"primary?": true, "source": "curseforge", "source-id": 102609, "installed-game-track": "retail", "ignore?": false}`
+	gen_addon_with_nfo(t, ad, "BeQuiet", []byte(given))
+	actual, err := LoadAllInstalledAddons(ad)
+	assert.NoError(t, err)
+	assert.True(t, actual[0].InstalledAddonGroup[0].LegacyHost())
+	assert.False(t, actual[0].IsIgnored)
+}
+
 // stopping ignoring a legacy addon writes a grouping-only nfo object.
 func Test_StopIgnoringAddons__legacy(t *testing.T) {
 	ad := test_addons_dir(t)

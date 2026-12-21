@@ -323,7 +323,7 @@ func TestFileCachingRequest__private_modes(t *testing.T) {
 	ft := NewFixtureTransport(map[string]Fixture{given: {Body: []byte("{}")}})
 	dir := filepath.Join(t.TempDir(), "cache")
 	now := time.Now()
-	x := &FileCachingRequest{Dir: dir, Next: ft, Now: func() time.Time { return now }}
+	x := &FileCachingRequest{Dir: dir, Next: ft, Now: func() time.Time { return now }, Allow: allow_any}
 	client := &http.Client{Transport: x}
 
 	_, err := Download(client, given, nil, TEST_MAX)
@@ -401,4 +401,83 @@ func TestEgress__credential_not_cached(t *testing.T) {
 		assert.NoError(t, err)
 		assert.NotContains(t, string(b), "s3cr3t")
 	}
+}
+
+// --- failing closed
+
+func TestFileCachingRequest__no_allow_refuses(t *testing.T) {
+	given := "https://gitlab.com/a/b/release.json"
+	ft := NewFixtureTransport(map[string]Fixture{given: {Body: []byte("{}")}})
+	client := &http.Client{Transport: &FileCachingRequest{Next: ft}}
+
+	_, err := Download(client, given, nil, TEST_MAX)
+	assert.ErrorIs(t, err, ErrEgressRefused)
+	assert.Empty(t, ft.Requested())
+}
+
+func TestFileCachingRequest__no_next_refuses(t *testing.T) {
+	client := &http.Client{Transport: &FileCachingRequest{Allow: allow_any}}
+
+	_, err := Download(client, "https://gitlab.com/a/b/release.json", nil, TEST_MAX)
+	assert.ErrorIs(t, err, ErrEgressRefused)
+}
+
+func TestEgress__no_policy_refuses(t *testing.T) {
+	given := "https://gitlab.com/a/b/release.json"
+	ft := NewFixtureTransport(map[string]Fixture{given: {Body: []byte("{}")}})
+	client := &http.Client{Transport: &Egress{Next: ft}}
+
+	_, err := Download(client, given, nil, TEST_MAX)
+	assert.ErrorIs(t, err, ErrEgressRefused)
+	assert.Empty(t, ft.Requested())
+}
+
+// --- cached redirects
+
+// a cached response is not served when a host its redirect passed through is no longer
+// allowed. the request is made again, and the policy refuses the redirect.
+func TestRedirect__cached_entry_for_redirect_host_no_longer_allowed(t *testing.T) {
+	given := "https://gitlab.com/a/b/-/releases/v1/downloads/release.json"
+	target := "https://cdn.artifacts.gitlab-static.net/x/release.json"
+	ft := NewFixtureTransport(map[string]Fixture{given: redirect_to(target), target: {Body: []byte("{}")}})
+	dir := t.TempDir()
+	_, err := Download(egress_client(test_policy("gitlab.com", "cdn.artifacts.gitlab-static.net"), ft, dir), given, nil, TEST_MAX)
+	assert.NoError(t, err)
+
+	_, err = Download(egress_client(test_policy("gitlab.com"), ft, dir), given, nil, TEST_MAX)
+	assert.ErrorIs(t, err, ErrEgressRefused)
+	assert.Equal(t, []string{given, target, given}, ft.Requested())
+}
+
+// a cache entry records the hosts a redirect passed through, not their paths or queries,
+// which may hold signed tokens.
+func TestRedirect__cached_entry_holds_hosts_only(t *testing.T) {
+	given := "https://gitlab.com/a/b/-/releases/v1/downloads/release.json"
+	target := "https://cdn.artifacts.gitlab-static.net/x/release.json?token=s3cr3t"
+	ft := NewFixtureTransport(map[string]Fixture{given: redirect_to(target), target: {Body: []byte("{}")}})
+	dir := t.TempDir()
+	_, err := Download(egress_client(test_policy("gitlab.com", "cdn.artifacts.gitlab-static.net"), ft, dir), given, nil, TEST_MAX)
+	assert.NoError(t, err)
+
+	entries, _ := os.ReadDir(dir)
+	assert.Len(t, entries, 1)
+	actual, _ := os.ReadFile(filepath.Join(dir, entries[0].Name()))
+	assert.Contains(t, string(actual), "https://cdn.artifacts.gitlab-static.net")
+	assert.NotContains(t, string(actual), "s3cr3t")
+}
+
+// a response header with the name the cache records redirects under is replaced, so a
+// host cannot add or remove entries.
+func TestRedirect__cache_via_header_from_host_replaced(t *testing.T) {
+	given := "https://gitlab.com/a/b/release.json"
+	ft := NewFixtureTransport(map[string]Fixture{given: {Body: []byte("{}"), Header: http.Header{cache_via_header: {"https://example.org"}}}})
+	dir := t.TempDir()
+	client := egress_client(test_policy("gitlab.com"), ft, dir)
+
+	for range 2 {
+		actual, err := Download(client, given, nil, TEST_MAX)
+		assert.NoError(t, err)
+		assert.Empty(t, actual.Header.Values(cache_via_header))
+	}
+	assert.Len(t, ft.Requested(), 1, "the second request is served from the cache")
 }

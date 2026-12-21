@@ -106,7 +106,7 @@ func counting_server(t *testing.T, status int, body string) (*httptest.Server, *
 func TestFileCachingRequest__fresh_entry_hits(t *testing.T) {
 	srv, count := counting_server(t, 200, "hello")
 	now := time.Now()
-	client := &http.Client{Transport: &FileCachingRequest{Dir: t.TempDir(), Now: func() time.Time { return now }}}
+	client := &http.Client{Transport: &FileCachingRequest{Dir: t.TempDir(), Now: func() time.Time { return now }, Next: DefaultTransport(), Allow: allow_any}}
 
 	for range 2 {
 		resp, err := Download(client, srv.URL+"/thing", nil, TEST_MAX)
@@ -119,7 +119,7 @@ func TestFileCachingRequest__fresh_entry_hits(t *testing.T) {
 func TestFileCachingRequest__expired_entry_misses(t *testing.T) {
 	srv, count := counting_server(t, 200, "hello")
 	now := time.Now()
-	x := &FileCachingRequest{Dir: t.TempDir(), Now: func() time.Time { return now }}
+	x := &FileCachingRequest{Dir: t.TempDir(), Now: func() time.Time { return now }, Next: DefaultTransport(), Allow: allow_any}
 	client := &http.Client{Transport: x}
 
 	_, err := Download(client, srv.URL+"/thing", nil, TEST_MAX)
@@ -140,7 +140,7 @@ func TestFileCachingRequest__expired_entry_replaced(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	now := time.Now()
-	client := &http.Client{Transport: &FileCachingRequest{Dir: t.TempDir(), Now: func() time.Time { return now }}}
+	client := &http.Client{Transport: &FileCachingRequest{Dir: t.TempDir(), Now: func() time.Time { return now }, Next: DefaultTransport(), Allow: allow_any}}
 
 	_, err := Download(client, srv.URL+"/thing", nil, TEST_MAX)
 	assert.NoError(t, err)
@@ -161,7 +161,7 @@ func TestFileCachingRequest__expired_entry_replaced(t *testing.T) {
 func TestFileCachingRequest__non_2xx_not_cached(t *testing.T) {
 	srv, count := counting_server(t, 500, "boom")
 	dir := t.TempDir()
-	client := &http.Client{Transport: &FileCachingRequest{Dir: dir}}
+	client := &http.Client{Transport: &FileCachingRequest{Dir: dir, Next: DefaultTransport(), Allow: allow_any}}
 
 	for range 2 {
 		resp, err := Download(client, srv.URL+"/thing", nil, TEST_MAX)
@@ -199,7 +199,7 @@ func TestDownloadFile(t *testing.T) {
 	srv, _ := counting_server(t, 200, "zipbytes")
 	dir := t.TempDir()
 	dest := filepath.Join(dir, "addon.zip")
-	client := &http.Client{Transport: &FileCachingRequest{Dir: filepath.Join(dir, "cache")}}
+	client := &http.Client{Transport: &FileCachingRequest{Dir: filepath.Join(dir, "cache"), Next: DefaultTransport(), Allow: allow_any}}
 
 	err := DownloadFile(client, srv.URL+"/addon.zip", dest, nil, TEST_MAX)
 	assert.NoError(t, err)

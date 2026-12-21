@@ -41,10 +41,23 @@ type CatalogueAddon struct {
 
 var _ core.ItemInfo = (*CatalogueAddon)(nil)
 
-// returns the key identifying a catalogue addon across catalogues: its source and source
-// ID. "github/ogri-la/everyaddon"
+// returns the key identifying an addon on a host: its source and source ID.
+// GitHub and GitLab paths are case-insensitive, so their source IDs are lowercased and
+// "Owner/Repo" and "owner/repo" are one addon:
+//
+//	github, "Ogri-La/EveryAddon"  "github/ogri-la/everyaddon"
+//	wowinterface, "12345"         "wowinterface/12345"
+func source_key(source Source, source_id string) string {
+	switch source {
+	case SOURCE_GITHUB, SOURCE_GITLAB:
+		source_id = strings.ToLower(source_id)
+	}
+	return source + "/" + source_id
+}
+
+// returns the key identifying a catalogue addon across catalogues, see `source_key`.
 func (ca CatalogueAddon) Key() string {
-	return ca.Source + "/" + string(ca.SourceID)
+	return source_key(ca.Source, string(ca.SourceID))
 }
 
 // returns `true` when the addon is in the user catalogue.

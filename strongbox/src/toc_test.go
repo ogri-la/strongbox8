@@ -142,6 +142,34 @@ func Test_coerce_toc_data__x_wowi_id_grammar(t *testing.T) {
 	}
 }
 
+// a GitHub URL whose decoded path fails the source ID grammar is not a source.
+func Test_coerce_toc_data__github_url_grammar(t *testing.T) {
+	for _, key := range []string{"x-github", "x-website"} {
+		for _, given := range []string{
+			"https://github.com/owner/repo%3Fx=1",
+			"https://github.com/owner%3F/repo",
+			"https://github.com/owner/..",
+			"https://github.com/owner/%2E%2E",
+			"https://github.com/owner",
+		} {
+			actual := coerce_toc_data(map[string]string{key: given}, "/EveryAddon/EveryAddon.toc")
+			assert.Empty(t, actual.SourceMapList, key+" "+given)
+		}
+	}
+}
+
+// every source a .toc names meets its source ID grammar, whatever its values.
+func FuzzCoerceTocData(f *testing.F) {
+	f.Add("https://github.com/owner/repo", "https://github.com/owner/repo%3Fx=1", "12345")
+	f.Add("https://github.com/a/b/tree/main", "https://www.github.com/a/%2E%2E", "0")
+	f.Fuzz(func(t *testing.T, x_github string, x_website string, x_wowi_id string) {
+		kvs := map[string]string{"x-github": x_github, "x-website": x_website, "x-wowi-id": x_wowi_id}
+		for _, sm := range coerce_toc_data(kvs, "/EveryAddon/EveryAddon.toc").SourceMapList {
+			assert.NoError(t, valid_source_id(sm.Source, string(sm.SourceID)), "%v", kvs)
+		}
+	})
+}
+
 // every value read from a .toc is valid UTF-8, whatever bytes the file holds.
 func FuzzParseTOCFile(f *testing.F) {
 	f.Add("## Interface: 110000\n## Title: EveryAddon\n## Notes: caf\xe9\n")

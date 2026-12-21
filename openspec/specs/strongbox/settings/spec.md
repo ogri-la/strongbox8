@@ -122,7 +122,7 @@ A missing catalogue list SHALL become the default list. An empty catalogue list 
 
 After migration the settings SHALL be validated against a schema. An invalid individual entry SHALL be discarded and logged at WARN level with the reason, leaving the rest of the settings in effect:
 
-- an addons dir entry with an empty or relative path, or a game track that is not a supported game track;
+- an addons dir entry with an empty or relative path, a path that is the root of a filesystem, or a game track that is not a supported game track;
 - a duplicate addons dir entry (same path), after the first;
 - a catalogue location without a name, or without an absolute `https` source URL, or with a duplicate name;
 - a preference value of the wrong type, which SHALL take its default.

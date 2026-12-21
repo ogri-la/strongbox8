@@ -92,6 +92,13 @@ Each entry's fields SHALL also meet these rules:
 
 An entry that fails validation SHALL be discarded with a DEBUG log, leaving the rest.
 
+An addon SHALL be identified by its source and source ID. GitHub and GitLab source IDs SHALL be compared case-insensitively, wherever addons are compared: in the catalogue, between catalogues, and when matching installed addons. Of two entries for the same addon, the first SHALL be kept.
+
+#### Scenario: Source ID in another case
+
+- **WHEN** a catalogue has entries for github `owner/repo` and github `Owner/Repo`
+- **THEN** only the first entry is kept
+
 #### Scenario: Total mismatch
 
 - **WHEN** a catalogue's `total` is 5 and it lists 4 addons

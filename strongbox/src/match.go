@@ -28,7 +28,7 @@ var CATALOGUE_MATCHER_LIST = []catalogue_matcher{
 			if a.Source == "" || a.SourceID == "" {
 				return ""
 			}
-			return a.Source + "/" + a.SourceID
+			return source_key(a.Source, a.SourceID)
 		},
 		func(ca CatalogueAddon) string { return ca.Key() }},
 	{"name", func(a Addon) string { return installed_name(a) }, func(ca CatalogueAddon) string { return ca.Name }},

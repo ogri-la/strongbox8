@@ -108,14 +108,22 @@ func (p *EgressPolicy) credential_headers() []string {
 // removed, and the policy's credential for the request's host is added.
 // it does not follow redirects, see `FileCachingRequest`.
 type Egress struct {
-	Policy *EgressPolicy
+	Policy *EgressPolicy     // nil refuses every request
 	Next   http.RoundTripper // makes the real requests. nil is `http.DefaultTransport`
 }
 
 var _ http.RoundTripper = (*Egress)(nil)
 
+// a missing `Policy` is a wiring defect and refuses the request.
+func (e *Egress) check(u *url.URL) error {
+	if e.Policy == nil {
+		return fmt.Errorf("%w: %s: no egress policy is configured", ErrEgressRefused, u.Redacted())
+	}
+	return e.Policy.Check(u)
+}
+
 func (e *Egress) RoundTrip(req *http.Request) (*http.Response, error) {
-	if err := e.Policy.Check(req.URL); err != nil {
+	if err := e.check(req.URL); err != nil {
 		if req.Body != nil {
 			req.Body.Close()
 		}

@@ -12,6 +12,14 @@ import (
 	mapset "github.com/deckarep/golang-set/v2"
 )
 
+// returns `true` when the absolute `path` is the root of a filesystem or volume, such as
+// "/" or `C:\`. a root is never an addons dir: strongbox would manage every directory
+// beneath it.
+func filesystem_root(path string) bool {
+	clean := filepath.Clean(path)
+	return filepath.IsAbs(clean) && filepath.Dir(clean) == clean
+}
+
 // --- AddonsDir
 // todo: rename AddonDir
 
@@ -278,11 +286,14 @@ func apply_settings(app *core.App, fn func(Settings) Settings) Settings {
 }
 
 // adds an addons dir at `path` and selects it, then saves the settings.
-// returns an error when `path` is not absolute or not a directory. a path that is already
-// an addons dir is selected.
+// returns an error when `path` is not absolute, is a filesystem root or is not a directory.
+// a path that is already an addons dir is selected.
 func AddAddonsDir(app *core.App, path PathToDir) error {
 	if !filepath.IsAbs(path) {
 		return fmt.Errorf("not an absolute path: %s", path)
+	}
+	if filesystem_root(path) {
+		return fmt.Errorf("a filesystem root cannot be an addons dir: %s", path)
 	}
 	if !core.DirExists(path) {
 		return fmt.Errorf("not a directory: %s", path)

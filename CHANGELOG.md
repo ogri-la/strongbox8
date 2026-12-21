@@ -6,6 +6,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+* strongbox, the root of a filesystem, such as `/`, is refused as an addons dir
+* a cached response is not used when a host it was redirected through is no longer allowed (bw)
+* strongbox, GitHub and GitLab source IDs are compared case-insensitively, so a catalogue lists an addon once
+
 ## 8.0.0-alpha.5 - 2026-12-21
 
 ### Added

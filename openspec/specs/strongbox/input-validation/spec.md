@@ -72,11 +72,16 @@ Text strongbox reads SHALL be valid UTF-8. Each run of invalid bytes in `.toc` c
 
 ### Requirement: Addons directories are absolute paths
 
-An addons directory the user adds SHALL be an absolute path to an existing directory. A relative path SHALL be refused, even when it names a directory from the working directory.
+An addons directory the user adds SHALL be an absolute path to an existing directory. A relative path SHALL be refused, even when it names a directory from the working directory. The root of a filesystem, such as `/` or `C:\`, SHALL be refused.
 
 #### Scenario: Relative path
 
 - **WHEN** the user adds the addons directory `AddOns`
+- **THEN** it is refused, naming the path
+
+#### Scenario: Filesystem root
+
+- **WHEN** the user adds the addons directory `/`
 - **THEN** it is refused, naming the path
 
 ### Requirement: Addon directory names are valid

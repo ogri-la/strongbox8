@@ -36,6 +36,18 @@ func Test_match_addon_list__rule_order(t *testing.T) {
 	assert.Equal(t, "EveryAddon (github)", actual[0].Label, "source and source ID beats name")
 }
 
+// GitHub and GitLab source IDs are matched whatever their case.
+func Test_match_addon_list__source_id_case(t *testing.T) {
+	addon_list := installed_addons_from(t, test_addon_spec{DirList: []string{"EveryAddon"}, Source: SOURCE_GITHUB, SourceID: "Owner/Repo"})
+	db := []CatalogueAddon{
+		{Source: SOURCE_WOWI, SourceID: "1", Name: "everyaddon", Label: "EveryAddon (wowi)"},
+		{Source: SOURCE_GITHUB, SourceID: "owner/repo", Name: "something-else", Label: "EveryAddon (github)"},
+	}
+	actual, matched := match_addon_list(db, addon_list)
+	assert.Equal(t, 1, matched)
+	assert.Equal(t, "EveryAddon (github)", actual[0].Label)
+}
+
 func Test_match_addon_list__fallbacks(t *testing.T) {
 	cases := []struct {
 		spec     test_addon_spec

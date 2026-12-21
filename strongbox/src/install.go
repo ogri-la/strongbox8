@@ -434,7 +434,7 @@ func installed_match(app *core.App, addons_dir AddonsDir, ca CatalogueAddon) (co
 	for _, r := range installed_addons(app, addons_dir) {
 		a := r.Item.(Addon)
 		matched := a.CatalogueAddon != nil && a.CatalogueAddon.Key() == ca.Key()
-		same_source := a.Source == ca.Source && a.SourceID == string(ca.SourceID)
+		same_source := a.Source != "" && source_key(a.Source, a.SourceID) == ca.Key()
 		if matched || same_source {
 			return r, true
 		}

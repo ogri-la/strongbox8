@@ -233,6 +233,7 @@ func Test_parse_settings__addon_dirs(t *testing.T) {
 	given := `{"addon-dir-list": [
 		{"addon-dir": "/tmp/a", "game-track": "classic-bfa"},
 		{"addon-dir": "relative/path", "game-track": "retail"},
+		{"addon-dir": "/", "game-track": "retail"},
 		{"addon-dir": "", "game-track": "retail"},
 		{"addon-dir": "/tmp/b", "game-track": "retail"},
 		{"addon-dir": "/tmp/b", "game-track": "classic"},
@@ -256,6 +257,9 @@ func Test_parse_settings__addon_dirs(t *testing.T) {
 	assert.True(t, slices.ContainsFunc(issues, func(m string) bool {
 		return strings.Contains(m, "/tmp/a") && strings.Contains(m, "classic-bfa")
 	}), "a WARN names the discarded addons dir and its game track: %v", issues)
+	assert.True(t, slices.ContainsFunc(issues, func(m string) bool {
+		return strings.Contains(m, "filesystem root")
+	}), "a WARN says a filesystem root was discarded: %v", issues)
 	assert.True(t, has_warning(actual.Issues))
 	assert.Equal(t, "/tmp/b", actual.Settings.Preferences.SelectedAddonsDir)
 }
