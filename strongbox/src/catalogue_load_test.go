@@ -183,6 +183,54 @@ func Test_parse_catalogue__url_normalised(t *testing.T) {
 	assert.Equal(t, "https://github.com/owner/repo", actual.AddonSummaryList[0].URL)
 }
 
+// two kept entries share a URL, and so a group ID, only when they name the same addon.
+// an entry's URL must name its own source ID, so removing a query cannot make two
+// addons share one.
+func Test_parse_catalogue__shared_url_names_same_addon(t *testing.T) {
+	given := catalogue_json(
+		catalogue_entry_with(t, catalogue_entry("github", "owner/repo", "A"), "url", "https://github.com/owner/repo?x=1"),
+		catalogue_entry_with(t, catalogue_entry("github", "owner/other", "B"), "url", "https://github.com/owner/repo?x=2"),
+		catalogue_entry_with(t, catalogue_entry("github", "Owner/Repo", "C"), "url", "https://github.com/owner/repo#c"),
+		catalogue_entry_with(t, catalogue_entry("wowinterface", "123", "D"), "url", "https://www.wowinterface.com/downloads/info123?x=1"),
+		catalogue_entry_with(t, catalogue_entry("wowinterface", "124", "E"), "url", "https://www.wowinterface.com/downloads/info123?x=2"),
+	)
+	actual, _, err := parse_catalogue([]byte(given), CAT_SHORT)
+	assert.NoError(t, err)
+
+	by_url := map[string][]CatalogueAddon{}
+	for _, ca := range actual.AddonSummaryList {
+		by_url[ca.URL] = append(by_url[ca.URL], ca)
+	}
+	for url, ca_list := range by_url {
+		for _, ca := range ca_list[1:] {
+			assert.Equal(t, ca_list[0].Source, ca.Source, url)
+			assert.True(t, strings.EqualFold(string(ca_list[0].SourceID), string(ca.SourceID)), url)
+		}
+	}
+	expected := []string{"A", "D"}
+	labels := []string{}
+	for _, ca := range actual.AddonSummaryList {
+		labels = append(labels, ca.Label)
+	}
+	assert.ElementsMatch(t, expected, labels, "entries whose URL names another addon, and duplicates in another case, are discarded")
+}
+
+func Test_source_key(t *testing.T) {
+	cases := []struct {
+		source    Source
+		source_id string
+		expected  string
+	}{
+		{SOURCE_GITHUB, "Owner/Repo", "github/owner/repo"},
+		{SOURCE_GITLAB, "Group/Sub/Project", "gitlab/group/sub/project"},
+		{SOURCE_WOWI, "123", "wowinterface/123"},
+	}
+	for _, c := range cases {
+		actual := source_key(c.source, c.source_id)
+		assert.Equal(t, c.expected, actual)
+	}
+}
+
 // tabs and line breaks in a description are kept as they are.
 func Test_parse_catalogue__description_whitespace_kept(t *testing.T) {
 	expected := "\t\t\t\tindented\r\nlines"
@@ -269,8 +317,9 @@ func Test_read_user_catalogue__v7(t *testing.T) {
 	for _, ca := range actual.AddonSummaryList {
 		keys = append(keys, ca.Key())
 	}
-	expected := []string{"github/Stanzilla/AdvancedInterfaceOptions", "gitlab/thing-engineering/wowthing/wowthing-collector", "wowinterface/24566"}
+	expected := []string{"github/stanzilla/advancedinterfaceoptions", "gitlab/thing-engineering/wowthing/wowthing-collector", "wowinterface/24566"}
 	assert.Equal(t, expected, keys)
+	assert.Equal(t, "Stanzilla/AdvancedInterfaceOptions", string(actual.AddonSummaryList[0].SourceID), "the source ID keeps its case")
 
 	// the dropped entries are kept in a copy before the file is next written
 	now := time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC)
@@ -307,6 +356,15 @@ func Test_combine_catalogues(t *testing.T) {
 	assert.True(t, actual.AddonSummaryList[0].Starred())
 	assert.False(t, actual.AddonSummaryList[1].Starred())
 	assert.True(t, actual.AddonSummaryList[2].Starred())
+}
+
+// an entry in the user catalogue stars the catalogue's entry for the same addon in another case.
+func Test_combine_catalogues__source_id_case(t *testing.T) {
+	selected := Catalogue{AddonSummaryList: []CatalogueAddon{{Source: "github", SourceID: "owner/repo", Label: "AB"}}}
+	user := Catalogue{AddonSummaryList: []CatalogueAddon{{Source: "github", SourceID: "Owner/Repo", Label: "AB (user)"}}}
+	actual := combine_catalogues(selected, user)
+	assert.Equal(t, 1, actual.Total)
+	assert.True(t, actual.AddonSummaryList[0].Starred())
 }
 
 // --- downloading and loading
