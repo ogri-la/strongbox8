@@ -63,7 +63,7 @@ func dir_entries(t *testing.T, dir string) []string {
 func TestDownload__body_over_maximum(t *testing.T) {
 	srv := chunked_server(t, 2*TEST_MAX)
 	cache_dir := t.TempDir()
-	client := &http.Client{Transport: &FileCachingRequest{Dir: cache_dir}}
+	client := &http.Client{Transport: &FileCachingRequest{Dir: cache_dir, Next: DefaultTransport(), Allow: allow_any}}
 
 	_, err := Download(client, srv.URL+"/thing", nil, TEST_MAX)
 	assert.ErrorIs(t, err, ErrTooLarge)
@@ -77,7 +77,7 @@ func TestDownload__content_length_over_maximum(t *testing.T) {
 	fixture, read := endless_fixture(2 * TEST_MAX)
 	ft := NewFixtureTransport(map[string]Fixture{given: fixture})
 	cache_dir := t.TempDir()
-	client := &http.Client{Transport: &FileCachingRequest{Dir: cache_dir, Next: ft}}
+	client := &http.Client{Transport: &FileCachingRequest{Dir: cache_dir, Next: ft, Allow: allow_any}}
 
 	_, err := Download(client, given, nil, TEST_MAX)
 	assert.ErrorIs(t, err, ErrTooLarge)
@@ -92,7 +92,7 @@ func TestDownload__lying_content_length(t *testing.T) {
 
 	for _, cache_dir := range []string{"", t.TempDir()} {
 		read.Store(0)
-		client := &http.Client{Transport: &FileCachingRequest{Dir: cache_dir, Next: ft}}
+		client := &http.Client{Transport: &FileCachingRequest{Dir: cache_dir, Next: ft, Allow: allow_any}}
 		_, err := Download(client, given, nil, TEST_MAX)
 		assert.ErrorIs(t, err, ErrTooLarge)
 		assert.LessOrEqual(t, read.Load(), 2*TEST_MAX, "reading stops near the maximum")
@@ -105,7 +105,7 @@ func TestDownload__lying_content_length(t *testing.T) {
 func TestDownload__at_maximum(t *testing.T) {
 	srv := chunked_server(t, TEST_MAX)
 	cache_dir := t.TempDir()
-	client := &http.Client{Transport: &FileCachingRequest{Dir: cache_dir}}
+	client := &http.Client{Transport: &FileCachingRequest{Dir: cache_dir, Next: DefaultTransport(), Allow: allow_any}}
 
 	actual, err := Download(client, srv.URL+"/thing", nil, TEST_MAX)
 	assert.NoError(t, err)
@@ -116,7 +116,7 @@ func TestDownload__at_maximum(t *testing.T) {
 // an entry cached under a larger maximum is not served under a smaller one.
 func TestDownload__cached_entry_over_maximum(t *testing.T) {
 	srv := chunked_server(t, 2048)
-	client := &http.Client{Transport: &FileCachingRequest{Dir: t.TempDir()}}
+	client := &http.Client{Transport: &FileCachingRequest{Dir: t.TempDir(), Next: DefaultTransport(), Allow: allow_any}}
 
 	_, err := Download(client, srv.URL+"/thing", nil, TEST_MAX)
 	assert.NoError(t, err)
@@ -140,7 +140,7 @@ func TestDownload__maximum_required(t *testing.T) {
 func TestFileCachingRequest__no_maximum_not_cached(t *testing.T) {
 	srv, _ := counting_server(t, 200, "hello")
 	cache_dir := t.TempDir()
-	client := &http.Client{Transport: &FileCachingRequest{Dir: cache_dir}}
+	client := &http.Client{Transport: &FileCachingRequest{Dir: cache_dir, Next: DefaultTransport(), Allow: allow_any}}
 
 	resp, err := client.Get(srv.URL + "/thing")
 	assert.NoError(t, err)

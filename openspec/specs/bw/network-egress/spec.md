@@ -53,6 +53,11 @@ A redirect SHALL be followed only when its target uses HTTPS and its host is all
 - **WHEN** a request is redirected 11 times
 - **THEN** the request fails
 
+#### Scenario: Cached response for a redirect host no longer allowed
+
+- **WHEN** a redirected response was cached and a host it was redirected through is no longer allowed
+- **THEN** the cached response is not used, and the request is made again
+
 #### Scenario: Caller headers not carried
 
 - **WHEN** a request with the header `X-Custom: 1` is redirected

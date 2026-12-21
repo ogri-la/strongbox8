@@ -6,6 +6,7 @@ package strongbox
 import (
 	"bw/core"
 	"bw/http_utils"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sync"
@@ -295,7 +296,7 @@ func Test_CheckForUpdates__cache_expires(t *testing.T) {
 		github_release_list_url("a/b"): {Body: []byte(github_releases_json("1.2.4", "retail"))},
 	}, test_addon_spec{DirList: []string{"EveryAddon"}, Source: SOURCE_GITHUB, SourceID: "a/b", Version: "1.2.3"})
 	now := time.Now()
-	app.HTTPClient.Transport = &http_utils.FileCachingRequest{Dir: t.TempDir(), Next: ft, Now: func() time.Time { return now }}
+	app.HTTPClient.Transport = &http_utils.FileCachingRequest{Dir: t.TempDir(), Next: ft, Now: func() time.Time { return now }, Allow: func(*url.URL) error { return nil }}
 
 	CheckForUpdates(app)
 	assert.Equal(t, "1.2.4", addon_results(app)[0].Item.(Addon).AvailableVersion)
