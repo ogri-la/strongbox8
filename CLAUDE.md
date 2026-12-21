@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 All development tasks are managed through the `./manage.sh` script:
 
-- `./manage.sh setup` - Clone `atk` when missing
+- `./manage.sh setup` - Clone `atk` when missing, and put it on a branch matching this checkout's branch
 - `./manage.sh build` - Build the project (runs clean first)
 - `./manage.sh test` - Run all tests across modules
 - `./manage.sh coverage` - Run tests and generate coverage report

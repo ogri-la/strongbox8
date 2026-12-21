@@ -16,7 +16,7 @@ if test ! "$cmd"; then
     echo "  fixtures     build/regenerate test fixtures"
     echo "  lint         run code linter"
     echo "  release      build project for distribution"
-    echo "  setup        clone dependencies that are not Go modules"
+    echo "  setup        clone atk when missing, on a branch matching this one"
     echo "  test         run tests"
     echo "  update-deps  update project dependencies"
     exit 1
@@ -72,9 +72,40 @@ require_same_as_origin() {
     fi
 }
 
+# puts the atk checkout on a branch named after this checkout's branch, so work on a feature
+# branch here has a matching branch in atk. the branch is used when it exists in atk or on
+# its 'origin', and is otherwise created from atk's 'master'.
+# atk is changed only when it is on 'master' with no uncommitted changes: any other branch was
+# chosen on purpose and is left alone.
+# --show-current 'print the branch name, nothing when detached'
+# --verify --quiet 'exit non-zero, silently, when the ref does not exist'
+match_atk_branch() {
+    local branch atk_branch
+    branch=$(git branch --show-current)
+    atk_branch=$(git -C atk branch --show-current)
+    if test -z "$branch" || test "$branch" = "$atk_branch"; then
+        return 0
+    fi
+    if test "$atk_branch" != "master"; then
+        echo "atk is on branch '$atk_branch', this checkout is on '$branch'"
+        return 0
+    fi
+    if test -n "$(git -C atk status --porcelain)"; then
+        echo "WARNING: atk has uncommitted changes, not switching it to branch '$branch'"
+        return 0
+    fi
+    if git -C atk show-ref --verify --quiet "refs/heads/$branch" \
+        || git -C atk show-ref --verify --quiet "refs/remotes/origin/$branch"; then
+        git -C atk switch --quiet "$branch"
+    else
+        git -C atk switch --quiet --create "$branch" master
+    fi
+    echo "atk switched to branch '$branch'"
+}
+
 if test "$cmd" = ""; then
     exit 1
-    
+
 elif test "$cmd" = "build.all"; then
     # CGO_ENABLED=0 skips CGO and linking against glibc to build static binaries.
     # -a 'build all'
@@ -218,6 +249,7 @@ elif test "$cmd" = "setup"; then
     if [ ! -d "atk" ]; then
         git clone https://github.com/torkus/atk
     fi
+    match_atk_branch
     exit 0
 
 elif test "$cmd" = "test"; then
