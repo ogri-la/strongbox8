@@ -15,7 +15,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	mapset "github.com/deckarep/golang-set/v2"
+	mapset "github.com/deckarep/golang-set/v3"
 )
 
 var ErrInvalidInput = errors.New("invalid input")

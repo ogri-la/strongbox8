@@ -5,7 +5,7 @@ import (
 	"errors"
 	"log/slog"
 
-	mapset "github.com/deckarep/golang-set/v2"
+	mapset "github.com/deckarep/golang-set/v3"
 )
 
 // matching installed addons to the catalogue.

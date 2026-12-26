@@ -1,6 +1,8 @@
 package strongbox
 
 import (
+	"fmt"
+	"sync/atomic"
 	"testing"
 	"testing/quick"
 	"time"
@@ -406,4 +408,61 @@ func Test_guess_game_track_from_path(t *testing.T) {
 	for _, c := range cases {
 		assert.Equal(t, c.expected, guess_game_track_from_path(c.given), c.given)
 	}
+}
+
+func Test_map_concurrently(t *testing.T) {
+	double := func(i int) int { return i * 2 }
+	cases := []struct {
+		given    []int
+		expected []int
+	}{
+		{nil, []int{}},
+		{[]int{1}, []int{2}},
+		{[]int{5, 4, 3, 2, 1}, []int{10, 8, 6, 4, 2}},
+	}
+	for _, c := range cases {
+		assert.Equal(t, c.expected, map_concurrently(2, c.given, double))
+	}
+}
+
+func Test_map_concurrently__limit(t *testing.T) {
+	limit := 3
+	var running, most atomic.Int32
+	full := make(chan struct{}) // closed once `limit` calls are running together
+	map_concurrently(limit, make([]int, 20), func(int) error {
+		n := running.Add(1)
+		defer running.Add(-1)
+		for m := most.Load(); n > m && !most.CompareAndSwap(m, n); m = most.Load() {
+		}
+		if n == int32(limit) {
+			select {
+			case <-full:
+			default:
+				close(full)
+			}
+		}
+		select {
+		case <-full:
+		case <-time.After(5 * time.Second):
+			t.Error("calls did not run together")
+		}
+		return nil
+	})
+	assert.Equal(t, int32(limit), most.Load())
+}
+
+// services recover a panic on the goroutine that called them. one on any other goroutine
+// ends the program.
+func Test_map_concurrently__panic(t *testing.T) {
+	var calls atomic.Int32
+	assert.PanicsWithError(t, "bad item 2", func() {
+		map_concurrently(2, []int{1, 2, 3, 4}, func(i int) int {
+			calls.Add(1)
+			if i == 2 {
+				panic(fmt.Errorf("bad item %d", i))
+			}
+			return i
+		})
+	})
+	assert.Equal(t, int32(4), calls.Load(), "every item is still handled")
 }

@@ -1,0 +1,33 @@
+# proposes dependency updates as pull requests.
+# known vulnerabilities, including those in Go itself, are found by './manage.sh secaudit'.
+version: 2
+updates:
+  - package-ecosystem: gomod
+    directory: / # go.work, covers ./bw and ./strongbox
+    schedule:
+      interval: weekly
+    # a new version waits, a compromised one is usually found within days.
+    # security updates do not wait.
+    cooldown:
+      default-days: 7
+    groups:
+      go-modules:
+        patterns: ["*"]
+        # its minor versions break its API, on its own it does not hold up the rest.
+        exclude-patterns: ["github.com/Oudwins/zog"]
+    ignore:
+      # go.work replaces it with a fork, see './manage.sh update-deps'
+      - dependency-name: github.com/visualfc/atk
+
+  # the version of Go releases are built with. no cooldown, Go's patch releases are security fixes.
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7

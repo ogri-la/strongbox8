@@ -1,7 +1,10 @@
-go 1.26
+go 1.26.12
 
 use (
-	./atk
 	./bw
 	./strongbox
 )
+
+// the fork used in place of 'visualfc/atk', pinned to a commit on its 'master' branch.
+// './manage.sh update-deps' moves it to the latest.
+replace github.com/visualfc/atk => github.com/torkus/atk v0.0.0-20261221005010-1f84ac2e44c9

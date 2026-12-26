@@ -18,7 +18,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	mapset "github.com/deckarep/golang-set/v2"
+	mapset "github.com/deckarep/golang-set/v3"
 	clone "github.com/huandu/go-clone/generic"
 )
 

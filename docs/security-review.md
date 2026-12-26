@@ -38,6 +38,12 @@ again later. The effect stays inside WoW. See X3.
 Validators check a path when it is given. This cannot be prevented in general. Extraction,
 where it matters, is confined to the addons dir with `os.Root` and refuses symbolic links.
 
+### Windows loads Tcl/Tk from beside the program
+
+`atk` loads `tcl86t.dll` and `tk86t.dll` by name, so Windows looks in the program's own directory
+first. A hostile copy there, such as in a downloads directory, would be used. This is normal for
+Windows programs, and Windows support is best-effort. Decided 2026-12-26.
+
 ### The addons directory may be a symbolic link
 
 Users keep addons directories on other drives and link to them.
@@ -85,6 +91,11 @@ These need an OpenSpec change each, on their own branch.
 An addon whose nfo file is invalid is ignored, and every operation that changes the file is
 refused: remove, ignore, pin, stop ignoring, and a zip install over it. Strongbox does not
 delete the file, so the user must remove it by hand. Strongbox has no recovery path for it.
+
+### X6 signed releases
+
+Releases have sha256 files, published beside the binaries. They detect a damaged download, not a
+replaced one: whoever can replace a binary can replace its sha256.
 
 ## Size data
 

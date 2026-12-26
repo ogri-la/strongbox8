@@ -11,7 +11,7 @@ import (
 	"slices"
 	"strings"
 
-	mapset "github.com/deckarep/golang-set/v2"
+	mapset "github.com/deckarep/golang-set/v3"
 )
 
 // addon hosts: where addons are found by URL and where their updates come from.
