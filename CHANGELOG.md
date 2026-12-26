@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     - `./manage.sh update-deps` moves the pin to the latest commit on the fork's `master` branch
 * `golang-set` is updated from 2.8.0 to 3.0.0
     - 2.9.0, the last version 2 release, depends on a MongoDB library. version 3 has no dependencies
+* `zog` is updated from 0.21.2 to 0.24.0
 * strongbox, the root of a filesystem, such as `/`, is refused as an addons dir
 * a cached response is not used when a host it was redirected through is no longer allowed (bw)
 * strongbox, GitHub and GitLab source IDs are compared case-insensitively, so a catalogue lists an addon once
@@ -25,6 +26,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Removed
 
 * strongbox, the `sourcegraph/conc` dependency. it was used once, and the standard library does the same
+
+### Fixed
+
+* strongbox, the reason an nfo file is refused shows the value that was refused, not its memory address
 
 ### Security
 

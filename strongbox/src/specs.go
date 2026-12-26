@@ -3,22 +3,26 @@ package strongbox
 import (
 	"fmt"
 	"log/slog"
+	"reflect"
 	"slices"
 	"strings"
 
 	z "github.com/Oudwins/zog"
 )
 
-// returns the validation issues in `issues` as a single line, "field: message; ...".
-func format_zog_issues(issues z.ZogIssueMap) string {
+// returns the validation issues in `issues` as a single line, "field: message (value); ...".
+func format_zog_issues(issues z.ZogIssueList) string {
 	bits := []string{}
-	for field, issue_list := range issues {
-		if field == "$first" {
-			continue
+	for _, issue := range issues {
+		field := issue.PathString()
+		if field == "" {
+			field = "$root" // the value as a whole
 		}
-		for _, issue := range issue_list {
-			bits = append(bits, fmt.Sprintf("%v: %v (%v)", field, issue.Message, issue.Value))
+		value := issue.Value
+		if rv := reflect.ValueOf(value); rv.Kind() == reflect.Pointer && !rv.IsNil() {
+			value = rv.Elem().Interface() // zog gives a pointer to the value, which prints as an address
 		}
+		bits = append(bits, fmt.Sprintf("%v: %v (%v)", field, issue.Message, value))
 	}
 	slices.Sort(bits)
 	return strings.Join(bits, "; ")
@@ -89,9 +93,9 @@ var _nfo_legacy_schema = z.Struct(z.Shape{
 
 // returns the issues that stop `nfo` being written: it must be a complete nfo or a
 // grouping-only nfo. nil when it is valid.
-func (nfo *NFO) Valid() z.ZogIssueMap {
+func (nfo *NFO) Valid() z.ZogIssueList {
 	if err := nfo_field_errors(*nfo); err != nil {
-		return z.ZogIssueMap{"$root": {&z.ZogIssue{Message: err.Error()}}}
+		return z.ZogIssueList{&z.ZogIssue{Message: err.Error()}}
 	}
 	err1 := _nfo_schema.Validate(nfo)
 	if err1 == nil {

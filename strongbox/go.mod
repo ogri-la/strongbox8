@@ -3,7 +3,7 @@ module strongbox
 go 1.26.12
 
 require (
-	github.com/Oudwins/zog v0.21.2
+	github.com/Oudwins/zog v0.24.0
 	github.com/deckarep/golang-set/v3 v3.0.0
 	github.com/gosimple/slug v1.13.1
 	github.com/lmittmann/tint v1.0.5
