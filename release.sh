@@ -43,10 +43,9 @@ check_no_theme_editor() {
 
 ./manage.sh clean
 
-git config --global --add safe.directory /app/atk
 git config --global --add safe.directory /app
 
-# 'manage.sh release' checks './' and './atk' are on a published 'master' before the container starts.
+# 'manage.sh release' checks './' is on 'master' and has no known vulnerabilities before the container starts.
 
 # GOOS is 'Go OS' and is being explicit in which OS to build for.
 # ld -s is 'disable symbol table'
@@ -174,7 +173,7 @@ echo "--- upx"
     # appimagetool now refuses an AppImage other users cannot read and extracted directories are private (0700)
     chmod -R a+rX ./squashfs-root
     cp ./linux-amd64.upx ./squashfs-root/usr/bin/linux-amd64
-    ARCH=x86_64 appimagetool squashfs-root strongbox.AppImage.upx
+    ARCH=x86_64 appimagetool --runtime-file "$LDAI_RUNTIME_FILE" squashfs-root strongbox.AppImage.upx
 
     sha256sum "strongbox.AppImage" > "strongbox.AppImage.sha256"
     sha256sum "strongbox.AppImage.upx" > "strongbox.AppImage.upx.sha256"

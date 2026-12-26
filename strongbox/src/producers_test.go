@@ -10,7 +10,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	mapset "github.com/deckarep/golang-set/v2"
+	mapset "github.com/deckarep/golang-set/v3"
 	"github.com/stretchr/testify/assert"
 )
 

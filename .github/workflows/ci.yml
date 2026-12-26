@@ -5,9 +5,35 @@ on:
     branches: [ master ]
   pull_request:
     branches: [ master ]
+  schedule:
+    # daily, only 'secaudit' runs. a vulnerability can be published when nothing here has changed.
+    - cron: '30 18 * * *'
 
 jobs:
+  secaudit:
+    runs-on: ubuntu-22.04
+
+    steps:
+    - name: checkout
+      uses: actions/checkout@v5
+
+    - name: Install dependencies
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            tcl-dev \
+            tk-dev \
+            libxcomposite-dev \
+            libxdamage-dev \
+            libxext-dev \
+            libxfixes-dev
+
+    - name: Check for known vulnerabilities
+      run: ./manage.sh secaudit
+
   test:
+    if: github.event_name != 'schedule'
     strategy:
       matrix:
         runner: [ubuntu-22.04] #, ubuntu-22.04-arm64] # too slow to find a runner
@@ -35,5 +61,4 @@ jobs:
 
     - name: Run tests
       run: |
-        ./manage.sh clean # will pull ./atk
         ./manage.sh test # without a DISPLAY, runs the GUI tests under xvfb-run, see `manage.sh`

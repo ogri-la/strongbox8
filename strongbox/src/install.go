@@ -14,7 +14,7 @@ import (
 	"strings"
 	"sync"
 
-	mapset "github.com/deckarep/golang-set/v2"
+	mapset "github.com/deckarep/golang-set/v3"
 )
 
 // installing addons: every install is planned as a pure function of the addons on disk

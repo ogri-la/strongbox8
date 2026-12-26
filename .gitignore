@@ -13,9 +13,12 @@
 /strongbox/strongbox
 /strongbox/strongbox.exe
 /release
+/strongbox/release
 /linuxdeploy
 /appimagetool
 /atk
+/local.work
+/local.work.sum
 /sbinspect
 /strongbox/sbinspect
 /strongbox/cmd/sbinspect/sbinspect

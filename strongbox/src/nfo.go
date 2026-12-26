@@ -13,7 +13,7 @@ import (
 	"slices"
 	"strings"
 
-	mapset "github.com/deckarep/golang-set/v2"
+	mapset "github.com/deckarep/golang-set/v3"
 )
 
 // --- NFO

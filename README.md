@@ -55,12 +55,28 @@ Then:
 ```shell
 git clone https://github.com/ogri-la/strongbox8
 cd strongbox8
-./manage.sh setup # clones my fork of `visualfc/atk`, a Go tcl/tk wrapper
 ./manage.sh build
 ```
 
 `./manage.sh build` includes the theme editor, a development tool. A plain `go build`, and every
 release, leaves it out; add `-tags themeeditor` to include it.
+
+Check the code and its dependencies for known vulnerabilities with `./manage.sh secaudit`.
+
+### Working on `atk`
+
+Strongbox uses [my fork](https://github.com/torkus/atk) of `visualfc/atk`, a Go tcl/tk wrapper, pinned to a commit in
+`go.work`. To build against a local copy instead, use a second workspace that git ignores:
+
+```shell
+git clone https://github.com/torkus/atk
+export GOWORK="$PWD/local.work"
+go work init ./atk ./bw ./strongbox
+```
+
+Once the change to `atk` is on its `master` branch, `unset GOWORK` and run `./manage.sh update-deps`.
+
+### Releases
 
 There is a [Dockerfile](https://github.com/ogri-la/strongbox8/blob/master/Dockerfile) for building binaries across 
 architectures that may help. It can be built with:

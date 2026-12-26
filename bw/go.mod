@@ -1,9 +1,9 @@
 module bw
 
-go 1.26
+go 1.26.12
 
 require (
-	github.com/deckarep/golang-set/v2 v2.8.0
+	github.com/deckarep/golang-set/v3 v3.0.0
 	github.com/huandu/go-clone/generic v1.7.2
 	github.com/stretchr/testify v1.9.0
 	github.com/visualfc/atk v1.2.3

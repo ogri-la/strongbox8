@@ -9,7 +9,7 @@ import (
 	"slices"
 	"strconv"
 
-	mapset "github.com/deckarep/golang-set/v2"
+	mapset "github.com/deckarep/golang-set/v3"
 )
 
 // returns `true` when the absolute `path` is the root of a filesystem or volume, such as

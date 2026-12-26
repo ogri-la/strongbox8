@@ -6,16 +6,16 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 All development tasks are managed through the `./manage.sh` script:
 
-- `./manage.sh setup` - Clone `atk` when missing, and put it on a branch matching this checkout's branch
 - `./manage.sh build` - Build the project (runs clean first)
 - `./manage.sh test` - Run all tests across modules
+- `./manage.sh secaudit` - Check code and dependencies for known vulnerabilities, as CI does
 - `./manage.sh coverage` - Run tests and generate coverage report
 
 ## Architecture
 
 ### Multi-Module Structure
 
-The project uses Go workspaces with three main modules:
+The project uses Go workspaces with two modules and one pinned fork:
 
 1. **strongbox/** - Core addon management logic
    - Addon parsing and management
@@ -30,7 +30,8 @@ The project uses Go workspaces with three main modules:
    - HTTP utilities and form validation
 
 3. **atk/** - Go wrapper for Tcl/TK (external dependency)
-   - Cloned by `./manage.sh setup`, which `clean`, `build` and `test` run first
+   - Pinned to a commit of the fork by a `replace` in `go.work`, moved to the latest by `./manage.sh update-deps`
+   - Not part of this checkout. To change it, use a local workspace, see 'Working on `atk`' in `README.md`
    - Fork of visualfc/atk maintained by project author
 
 ### Key Components
@@ -63,7 +64,8 @@ Uses `revive` linter with configuration in `revive.toml`:
 
 ## Build System
 
-- Go 1.26+ required (`atk` declares 1.24.4)
+- Go 1.26.12+ required
+- Releases are built with the Go version in the `Dockerfile`, which `./manage.sh secaudit` also checks against
 - CGO enabled for Tcl/TK integration
 - Cross-compilation supports Linux and Windows (arm64/amd64)
 - Release builds include UPX compression for amd64 binaries
@@ -72,7 +74,7 @@ Uses `revive` linter with configuration in `revive.toml`:
 
 Key external dependencies:
 - `github.com/visualfc/atk` - Tcl/TK bindings (forked version)
-- `github.com/deckarep/golang-set/v2` - Set data structures
+- `github.com/deckarep/golang-set/v3` - Set data structures
 - `github.com/lmittmann/tint` - Structured logging
 - `github.com/Oudwins/zog` - Validation (strongbox module)
 

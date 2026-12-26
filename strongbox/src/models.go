@@ -9,7 +9,7 @@ import (
 	"encoding/json"
 	"time"
 
-	mapset "github.com/deckarep/golang-set/v2"
+	mapset "github.com/deckarep/golang-set/v3"
 )
 
 // common types and constants.

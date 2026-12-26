@@ -6,11 +6,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+* `./manage.sh secaudit` checks the code for known vulnerabilities, in dependencies and in Go itself
+    - CI runs it on every change and daily, and fails when it finds one. a release is refused when it finds one
+* dependabot proposes updates to Go modules, the Go version releases are built with and CI actions
+
 ### Changed
 
+* the `atk` fork is pinned to a commit in `go.work` and is no longer cloned by `./manage.sh setup`, which is removed
+    - `./manage.sh update-deps` moves the pin to the latest commit on the fork's `master` branch
+* `golang-set` is updated from 2.8.0 to 3.0.0
+    - 2.9.0, the last version 2 release, depends on a MongoDB library. version 3 has no dependencies
+* `zog` is updated from 0.21.2 to 0.24.0
 * strongbox, the root of a filesystem, such as `/`, is refused as an addons dir
 * a cached response is not used when a host it was redirected through is no longer allowed (bw)
 * strongbox, GitHub and GitLab source IDs are compared case-insensitively, so a catalogue lists an addon once
+
+### Removed
+
+* strongbox, the `sourcegraph/conc` dependency. it was used once, and the standard library does the same
+
+### Fixed
+
+* strongbox, the reason an nfo file is refused shows the value that was refused, not its memory address
+
+### Security
+
+* releases are built with Go 1.26.12, previously 1.26.2
+    - 25 known vulnerabilities in the standard library of 1.26.2 are in code strongbox calls, most of them denial of service
+    - building strongbox needs at least 1.26.12
+* the AppImage no longer looks for libraries in the directory it is started from
+    - `AppRun` left an empty entry in `LD_LIBRARY_PATH`, which means the current directory
+    - a file there named after a system library, such as `libX11.so.6`, was loaded and run
+* the programs that build a release are fixed versions, checked against a sha256
+    - previously `linuxdeploy`, `appimagetool` and the runtime inside the AppImage were whichever was latest, unchecked
+* releases are built in a container without privileges
+    - it was privileged, so a compromised build tool could have taken over the machine making the release
 
 ## 8.0.0-alpha.5 - 2026-12-21
 

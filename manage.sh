@@ -1,6 +1,9 @@
 #!/bin/bash
 set -eu
 
+# the vulnerability database is always current, only the scanner is pinned.
+GOVULNCHECK_VERSION="v1.11.0"
+
 cmd=${1:-}
 
 if test ! "$cmd"; then
@@ -16,7 +19,7 @@ if test ! "$cmd"; then
     echo "  fixtures     build/regenerate test fixtures"
     echo "  lint         run code linter"
     echo "  release      build project for distribution"
-    echo "  setup        clone atk when missing, on a branch matching this one"
+    echo "  secaudit     check code and dependencies for known vulnerabilities"
     echo "  test         run tests"
     echo "  update-deps  update project dependencies"
     exit 1
@@ -59,49 +62,56 @@ require_clean_master() {
     fi
 }
 
-# exits unless 'master' in the git checkout in dir $1 is the same commit as 'origin/master'.
-# --left-right --count 'print commits only on the left, then only on the right'
-require_same_as_origin() {
-    local dir="$1"
-    git -C "$dir" fetch --quiet origin master
-    local ahead behind
-    read -r ahead behind < <(git -C "$dir" rev-list --left-right --count master...origin/master)
-    if test "$ahead" != "0" || test "$behind" != "0"; then
-        echo "ERROR: '$dir' master is $ahead commit(s) ahead of and $behind commit(s) behind 'origin/master', refusing to release"
-        exit 1
+# prints the version of Go releases are built with, "1.26.12".
+# the Dockerfile is the only place it is set.
+release_go_version() {
+    local version
+    version=$(sed --quiet --regexp-extended 's/^FROM golang:([0-9.]+)-.*/\1/p' Dockerfile)
+    if test -z "$version"; then
+        echo "ERROR: no 'FROM golang:' version found in ./Dockerfile" >&2
+        return 1
     fi
+    echo "$version"
 }
 
-# puts the atk checkout on a branch named after this checkout's branch, so work on a feature
-# branch here has a matching branch in atk. the branch is used when it exists in atk or on
-# its 'origin', and is otherwise created from atk's 'master'.
-# atk is changed only when it is on 'master' with no uncommitted changes: any other branch was
-# chosen on purpose and is left alone.
-# --show-current 'print the branch name, nothing when detached'
-# --verify --quiet 'exit non-zero, silently, when the ref does not exist'
-match_atk_branch() {
-    local branch atk_branch
-    branch=$(git branch --show-current)
-    atk_branch=$(git -C atk branch --show-current)
-    if test -z "$branch" || test "$branch" = "$atk_branch"; then
-        return 0
-    fi
-    if test "$atk_branch" != "master"; then
-        echo "atk is on branch '$atk_branch', this checkout is on '$branch'"
-        return 0
-    fi
-    if test -n "$(git -C atk status --porcelain)"; then
-        echo "WARNING: atk has uncommitted changes, not switching it to branch '$branch'"
-        return 0
-    fi
-    if git -C atk show-ref --verify --quiet "refs/heads/$branch" \
-        || git -C atk show-ref --verify --quiet "refs/remotes/origin/$branch"; then
-        git -C atk switch --quiet "$branch"
-    else
-        git -C atk switch --quiet --create "$branch" master
-    fi
-    echo "atk switched to branch '$branch'"
-}
+# checks the code for each platform in a release for known vulnerabilities.
+# exits non-zero when one is found in code strongbox calls, including Go's standard library,
+# and when a check cannot be completed.
+# uses the version of Go releases are built with, not the one installed.
+# module paths, not code, are sent to the vulnerability database at https://vuln.go.dev
+check_vulnerabilities() (
+    GOTOOLCHAIN="go$(release_go_version)"
+    # the committed workspace, not one for working on the atk fork, see README.md
+    GOWORK="$PWD/go.work"
+    export GOTOOLCHAIN GOWORK
+    # the scanner runs the first 'go' in $PATH and fails when it is another version, whatever $GOTOOLCHAIN is.
+    goroot=$(go env GOROOT)
+    PATH="$goroot/bin:$PATH"
+    tmp=$(mktemp --directory)
+    trap 'rm -rf "$tmp"' EXIT
+    # -C 'run outside the workspace'. installed rather than 'go run', which would build it for $GOOS.
+    GOBIN="$tmp" go install -C "$tmp" "golang.org/x/vuln/cmd/govulncheck@$GOVULNCHECK_VERSION"
+
+    # -C 'run in this dir', the scanner needs to start in a module. 'bw/...' is the other module.
+    # CGO_ENABLED=1 for linux, the atk fork calls Tcl through cgo there and through DLLs on windows.
+    declare -A pids
+    GOOS=linux CGO_ENABLED=1 "$tmp/govulncheck" -C strongbox ./... bw/... > "$tmp/linux" 2>&1 &
+    pids[linux]=$!
+    GOOS=windows CGO_ENABLED=0 "$tmp/govulncheck" -C strongbox ./... bw/... > "$tmp/windows" 2>&1 &
+    pids[windows]=$!
+
+    failed=0
+    for platform in linux windows; do
+        result=0
+        wait "${pids[$platform]}" || result=$?
+        echo "--- $platform, $GOTOOLCHAIN"
+        cat "$tmp/$platform"
+        if test "$result" != "0"; then
+            failed=1
+        fi
+    done
+    return "$failed"
+)
 
 if test "$cmd" = ""; then
     exit 1
@@ -139,8 +149,6 @@ elif test "$cmd" = "build"; then
     exit 0
 
 elif test "$cmd" = "clean"; then
-    ./manage.sh setup
-
     # files
     tbd=(
         "strongbox/linux-amd64" "strongbox/linux-amd64.sha256" # generated by 'release'
@@ -226,34 +234,30 @@ elif test "$cmd" = "lint"; then
 elif test "$cmd" = "release"; then
     # checked here and not in the container: the container has no credentials to fetch 'origin'.
     require_clean_master "."
-    require_clean_master "atk"
-    require_same_as_origin "atk"
     if test -n "$(git cherry -v)"; then
         echo "WARNING: ./ has unpushed commits"
     fi
+    check_vulnerabilities
 
     sudo systemctl start docker
-    sudo modprobe fuse
+    # the build only writes to $PWD, so it gets none of root's powers over this machine.
+    # --cap-drop ALL 'no privileged operations, such as mounting or changing file ownership'
+    # --security-opt no-new-privileges 'programs such as sudo cannot regain them'
     docker run \
-	   --rm \
-	   --device /dev/fuse \
-	   -v "$PWD":/app \
-	   -w /app \
-	   --privileged \
-	   strongbox8-builder
+        --rm \
+        --cap-drop ALL \
+        --security-opt no-new-privileges \
+        --volume "$PWD":/app \
+        --workdir /app \
+        strongbox8-builder
 
     exit 0
 
-elif test "$cmd" = "setup"; then
-    # the `go.work` workspace uses this fork of `visualfc/atk`
-    if [ ! -d "atk" ]; then
-        git clone https://github.com/torkus/atk
-    fi
-    match_atk_branch
+elif test "$cmd" = "secaudit"; then
+    check_vulnerabilities
     exit 0
 
 elif test "$cmd" = "test"; then
-    ./manage.sh setup
     # -race 'detect data races'. checkptr, which -race turns on, is off: the atk fork passes
     # integer handles to C as pointers and fails it before any test runs.
     race="-race -gcflags=all=-d=checkptr=0"
@@ -290,14 +294,11 @@ elif test "$cmd" = "test"; then
             ./ui
     )
     # the atk fork, including the audit of how it builds Tcl scripts
-    (
-        cd atk
-        xvfb go test \
-            -v \
-            $race \
-            -timeout=60s \
-            ./...
-    )
+    xvfb go test \
+        -v \
+        $race \
+        -timeout=60s \
+        github.com/visualfc/atk/...
     # Run Tcl/Tk tests
     echo "Running Tcl/Tk tests..."
     tclsh bw/ui/tcl-tk/tests/run-tests.tcl
@@ -305,6 +306,10 @@ elif test "$cmd" = "test"; then
 
 
 elif test "$cmd" = "update-deps"; then
+    # the atk fork is pinned to a commit in ./go.work, this moves it to the latest on 'master'.
+    # GOPROXY=direct 'ask github, a proxy may not have seen the latest commit yet'
+    atk_version=$(GOWORK=off GOPROXY=direct go list -C bw -m -f '{{.Version}}' github.com/torkus/atk@master)
+    go work edit -replace="github.com/visualfc/atk=github.com/torkus/atk@$atk_version"
     # -u 'update modules [...] to use newer minor or patch releases when available'
     (
         cd strongbox

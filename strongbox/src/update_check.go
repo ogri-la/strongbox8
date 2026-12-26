@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
-
-	"github.com/sourcegraph/conc/pool"
 )
 
 // checking installed addons for updates at their hosts.
@@ -123,14 +121,10 @@ func check_addons(app *core.App, id_list []string) error {
 	job := app.StartJob("checking for updates", len(id_list))
 	defer job.Finish()
 
-	p := pool.NewWithResults[error]().WithMaxGoroutines(UPDATE_CHECK_CONCURRENCY)
-	for _, id := range id_list {
-		p.Go(func() error {
-			defer job.Tick(1)
-			return check_addon(app, id)
-		})
-	}
-	return errors.Join(p.Wait()...)
+	return errors.Join(map_concurrently(UPDATE_CHECK_CONCURRENCY, id_list, func(id string) error {
+		defer job.Tick(1)
+		return check_addon(app, id)
+	})...)
 }
 
 // checks every installed addon in the selected addons dir for updates.

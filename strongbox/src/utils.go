@@ -2,10 +2,13 @@ package strongbox
 
 import (
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime/debug"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -209,4 +212,34 @@ func guess_game_track_from_path(path string) GameTrackID {
 		}
 	}
 	return GAMETRACK_RETAIL
+}
+
+// calls `fn` with each of `item_list`, at most `limit` at once, and returns the results in
+// the order of `item_list`. blocks until every call has returned.
+// a panic in `fn` is logged, and the first is raised again on the calling goroutine once
+// the other calls have returned, so the caller can recover it.
+func map_concurrently[T, R any](limit int, item_list []T, fn func(T) R) []R {
+	result_list := make([]R, len(item_list))
+	slots := make(chan struct{}, limit) // counting semaphore, holds one value per running call
+	var wg sync.WaitGroup
+	var once sync.Once
+	var first_panic any
+	for i, item := range item_list {
+		slots <- struct{}{}
+		wg.Go(func() {
+			defer func() {
+				if r := recover(); r != nil {
+					slog.Error("panic in concurrent call", "panic", r, "stack", string(debug.Stack()))
+					once.Do(func() { first_panic = r })
+				}
+				<-slots
+			}()
+			result_list[i] = fn(item)
+		})
+	}
+	wg.Wait()
+	if first_panic != nil {
+		panic(first_panic)
+	}
+	return result_list
 }
