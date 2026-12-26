@@ -6,8 +6,8 @@ on:
   pull_request:
     branches: [ master ]
   schedule:
-    # daily, only 'secaudit' runs. a vulnerability can be published when nothing here has changed.
-    - cron: '30 18 * * *'
+    # weekly, on Mondays, only 'secaudit' runs. a vulnerability can be published when nothing here has changed.
+    - cron: '30 18 * * 1'
 
 jobs:
   secaudit:
