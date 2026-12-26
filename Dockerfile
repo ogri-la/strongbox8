@@ -1,6 +1,6 @@
 # './manage.sh secaudit' reads the version of Go from this line, so it checks what a release is built with.
 # stay on bookworm: a binary built against a newer glibc does not start on older distributions.
-FROM golang:1.26.12-bookworm@sha256:d82c8c8dab5c865232fec0667bc1d1e7796800739ec1cac0c9ba88dd744adeb0
+FROM golang:1.27.5-bookworm@sha256:d545147393d9f53226bb60624f0f53a6173493c9d3eb456ec800e15b9152036e
 
 RUN dpkg --add-architecture arm64
 RUN apt-get update && apt-get install -y --no-install-recommends \
