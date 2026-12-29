@@ -8,9 +8,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## 8.0.0-alpha.7 - 2026-12-29
 
-Brings over what strongbox 7 had and strongbox 8 did not. See `docs/v7-feature-gaps.md` for each feature, those
-left out, and why.
-
 ### Added
 
 * gui, a dark theme, chosen in "View" and kept. its colours are those of [Dracula](https://github.com/dracula/dracula-theme)
