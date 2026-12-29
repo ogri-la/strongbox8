@@ -162,8 +162,7 @@ func check_layout(t *testing.T, gui *GUIUI) {
 	apply := func(layout TableLayout) { tab.ApplyLayout(layout); gui.WaitForIdle(); told = nil }
 
 	gui.SetActiveTab("layout")
-	_, err := exec.LookPath("xdotool")
-	pointer := err == nil && os_has_pointer(gui)
+	pointer := os_has_pointer(gui)
 
 	t.Run("a layout is applied and nobody is told", func(t *testing.T) {
 		given := TableLayout{Columns: []string{"version", "bogus", name_col}, Sort: []SortColumn{{Column: "version"}, {Column: "bogus"}, {Column: name_col, Descending: true}}}
@@ -328,8 +327,12 @@ func check_layout(t *testing.T, gui *GUIUI) {
 	})
 }
 
-// returns `true` when the GUI's window is on screen, so the pointer can reach it.
+// returns `true` when tests can use the pointer and keyboard: `xdotool` is installed
+// and the GUI's window is on screen.
 func os_has_pointer(gui *GUIUI) bool {
+	if _, err := exec.LookPath("xdotool"); err != nil {
+		return false
+	}
 	gui.Show()
 	gui.WaitForIdle()
 	mapped := false
