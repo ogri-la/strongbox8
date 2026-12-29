@@ -492,6 +492,21 @@ func lazy_flicker_subtests(t *testing.T, app *core.App, gui *GUIUI) {
 }
 
 // measures expanding and collapsing a row, by command and by double click.
+func Test_tk_paints_offscreen(t *testing.T) {
+	cases := map[string]bool{
+		"8.6.10": true,
+		"8.6.11": false,
+		"8.6.12": false,
+		"8.6.13": false,
+		"8.6.14": true,
+		"8.6.16": true,
+		"9.0.1":  true,
+	}
+	for given, expected := range cases {
+		assert.Equal(t, expected, tk_paints_offscreen(given), given)
+	}
+}
+
 // a sub-test of `Test_gui_live`: only one Tk interpreter can run per process.
 func flicker_subtests(t *testing.T, app *core.App, gui *GUIUI) {
 	gui_for_pointer = gui

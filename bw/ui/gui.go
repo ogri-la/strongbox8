@@ -2337,10 +2337,20 @@ set hyperlink [button .link -text "Visit Website" \
 .tl cellconfigure 0 1 -window $hyperlink
 */
 
+// returns `true` when the version `patch_level` of Tk, "8.6.16", can keep a table that is
+// painted off screen up to date.
+// Tk 8.6.11 to 8.6.13 discard the events of X extensions, and off-screen painting copies
+// a table to the screen when such an event says it changed. A table would never change on
+// screen after it is first shown.
+func tk_paints_offscreen(patch_level string) bool {
+	return !slices.Contains([]string{"8.6.11", "8.6.12", "8.6.13"}, patch_level)
+}
+
 // paints the table of `tab` off screen, header, body and separators together, so an
 // expand or collapse appears in one step rather than row by row. see
 // `tk.OffscreenWindowPath`.
-// a display without the X Composite extension is left as it is, with a warning, once.
+// a display without the X Composite extension is left as it is, with a message, once.
+// so is one used with a version of Tk that `tk_paints_offscreen` rules out.
 // `BW_OFFSCREEN=0` in the environment leaves every display as it is.
 // must be called on the Tk thread.
 func (gui *GUIUI) offscreen_table(tab *GUITab) {
@@ -2350,6 +2360,17 @@ func (gui *GUIUI) offscreen_table(tab *GUITab) {
 	if !tk.OffscreenSupported() {
 		gui.offscreen_warned.Do(func() {
 			slog.Info("display cannot paint off screen, tables may flicker")
+		})
+		return
+	}
+	// unsafe: the script is a literal.
+	patch_level, err := tk.MainInterp().UnsafeEvalAsString("set tk_patchLevel")
+	if err != nil {
+		slog.Error("failed to read the version of Tk", "error", err)
+	}
+	if !tk_paints_offscreen(patch_level) {
+		gui.offscreen_warned.Do(func() {
+			slog.Info("this version of Tk cannot paint off screen, tables may flicker", "tk", patch_level)
 		})
 		return
 	}

@@ -80,6 +80,9 @@ left out, and why.
 * strongbox, starring an addon marked the others as not installed
 * strongbox, starring an installed addon did not show until the next refresh
 * released binaries gave their version as '8.0.0-unreleased'
+* gui, tables did not change on screen after they were first shown when using Tk 8.6.11 to 8.6.13 (bw)
+    - the `.AppImage` has 8.6.13. the other Linux binaries use the version installed
+    - tables may flicker with these versions of Tk
 
 ## 8.0.0-alpha.6 - 2026-12-26
 

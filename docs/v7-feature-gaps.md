@@ -185,6 +185,9 @@ Noticed while working, and left until the sections are done.
 - Statistics open with every group shut.
 - In the dark theme a light line, one pixel high, is above the headings of a table.
 - The menu bar may stay light in the dark theme on Windows, which draws it itself.
+- Tables may flicker in the `.AppImage`: its Tk, 8.6.13, cannot paint off screen. Tk 8.6.14 and later can.
+- No test checks what is on the screen, so tables that stopped changing in the `.AppImage` went unnoticed.
+- CI does not have `xdotool`, so the tests that use the pointer are skipped there.
 
 ## a. File menu
 
