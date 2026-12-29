@@ -6,9 +6,79 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## 8.0.0-alpha.7 - 2026-12-29
+
+Brings over what strongbox 7 had and strongbox 8 did not. See `docs/v7-feature-gaps.md` for each feature, those
+left out, and why.
+
+### Added
+
+* gui, a dark theme, chosen in "View" and kept. its colours are those of [Dracula](https://github.com/dracula/dracula-theme)
+    - the `dark`, `dark-green` and `dark-orange` themes of strongbox 7 are read as `dark`
+    - strongbox opens in the chosen theme
+* gui, columns are chosen by right-clicking a heading or from "View > Columns" (bw)
+    - the installed tab has three presets: default, skinny and fat
+    - the columns, their order and the sorting are kept, for the installed and search tabs
+* gui, a status column on the installed tab, in place of strongbox 7's 'uber button'
+    - it shows errors, warnings, ignored, pinned and updates, and a progress bar while an addon is updated
+    - pointing at it explains it, and clicking it opens "Properties"
+* gui, a log tab, with a filter by level and a search (bw)
+    - "Show log" on a row shows the messages about it and what is inside it
+    - the status bar counts warnings and errors, and clicking the count opens the log
+* gui, "Properties" shows all of the data of a row in the side panel, with buttons for its actions and links that open (bw)
+    - it follows the selected row, and Esc closes it
+* gui, the search tab is filtered by star, host and tag, and "Clear" removes the search and filters
+    - clicking an addon's tags lists them, to search for others with one. this works from the installed tab too
+* gui, addons are installed from the search tab by clicking "install" on a row, or with "Install selected"
+    - addons that are installed are dimmed
+* gui, a star column on the installed and search tabs, clicked to star or unstar an addon
+* gui, "Update all" beside the search box of the installed tab
+* gui, "Find similar" and "Unstar" for an installed addon
+* gui, pointing at a WoW version shows the name of its patch, such as "The War Within: Ghosts of K'aresh"
+* gui, "Fix metadata" for an addon whose `.strongbox.json` file is invalid. it removes the file so the addon can be managed again
+* gui, "View > Statistics": addons for each host, starred, matched and ignored, their size, and GitHub's request limit
+* gui, "File" can browse and remove the selected addons directory
+* gui, a "Cache" menu to clear the HTTP cache, addon zips, catalogues and log files
+* gui, F5 refreshes, Ctrl+Q quits, and Alt opens a menu by its underlined letter
+* gui, messages when there is no addons directory, and when no addon is found
+* `--version` prints the version
+* `--debug` writes a log file that is safe to share
+    - it leaves out the home directory, user name, computer name and the query part of URLs
+* `NO_COLOR` is respected
+
 ### Changed
 
+* gui, the "Catalogue" menu lists the catalogues, and the "Preferences" menu ticks preferences. they were forms
+* gui, the status bar counts addons and addons directories when nothing is running, previously 'idle'
+    - a newer strongbox is a link in it
+* gui, "About" has links that are clicked
+* gui, the selected addons directory is in bold
+* gui, numbers, sizes and dates sort by value, and a sorted table stays sorted (bw)
+* gui, source and updated date are shown on the search tab, and downloads have a comma between thousands
+* gui, text that is disabled or muted is darker in the light theme
+* strongbox, a strict addons directory refuses an addon for another game track, whether from the search tab, a URL or a zip file
+    - a relaxed one installs it with a warning
+    - a refusal names the game tracks the addon does have
+* strongbox, updates and re-installs are downloaded together and then installed in the order of their names
+* strongbox, "Refresh" asks each addon's host again, previously answers up to an hour old were used
+* strongbox, an addon is matched and checked for updates once it is no longer ignored
+* failed requests are tried three times (bw)
+* what has not changed on its host is not downloaded again (bw)
+    - when GitHub's request limit is reached the last answer is used, with a warning
+* strongbox, dialogs say 'metadata' and log messages say 'nfo (metadata)', previously 'nfo'
 * CI checks for known vulnerabilities weekly, previously daily
+
+### Fixed
+
+* gui, a row updated after a column was dragged had its values under the wrong headings (bw)
+* gui, choosing an item of "Provider Services" stopped the application (bw)
+* gui, a row that arrived during a search was shown whether it matched or not (bw)
+* gui, the size column was always blank, and the WoW column was for an addon that does not suit the addons directory's game track
+* gui, "Browse" for an addons directory only worked on Linux
+* gui, "Set strictness" always started ticked, whatever the addons directory's setting
+* gui, a date 28 or 29 days ago was '0 months ago' (bw)
+* strongbox, starring an addon marked the others as not installed
+* strongbox, starring an installed addon did not show until the next refresh
 
 ## 8.0.0-alpha.6 - 2026-12-26
 
