@@ -79,6 +79,7 @@ left out, and why.
 * gui, a date 28 or 29 days ago was '0 months ago' (bw)
 * strongbox, starring an addon marked the others as not installed
 * strongbox, starring an installed addon did not show until the next refresh
+* released binaries gave their version as '8.0.0-unreleased'
 
 ## 8.0.0-alpha.6 - 2026-12-26
 

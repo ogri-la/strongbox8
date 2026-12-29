@@ -50,6 +50,7 @@ git config --global --add safe.directory /app
 # GOOS is 'Go OS' and is being explicit in which OS to build for.
 # ld -s is 'disable symbol table'
 # ld -w is 'disable DWARF generation'
+# ld -X is 'set the value of a string variable'
 # -trimpath removes leading paths to source files
 # -v 'verbose'
 # -o 'output'
@@ -61,6 +62,12 @@ output_dir="release"
 mkdir -p "$output_dir"
 
 ldflags="-s -w"
+# the version is the tag being released, "8.0.0-alpha.7". without a tag the binaries say they are unreleased.
+if version="$(git describe --tags --exact-match 2>/dev/null)"; then
+    ldflags+=" -X strongbox/src.VERSION=$version"
+else
+    echo "WARNING: this commit has no tag, the binaries will not know their version"
+fi
 trimpath="-trimpath"
 cgo_enabled=1
 
