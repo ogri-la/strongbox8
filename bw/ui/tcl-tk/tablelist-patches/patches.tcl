@@ -49,6 +49,44 @@ proc ::bw::tablelist::remove_from_proc_body {name text} {
     replace_in_proc_body $name $text ""
 }
 
+# --- sorting by value
+
+# returns the text shown by a cell holding `value`: what follows the first separator, or
+# all of it when there is none. a column's `-formatcommand`, see `cell_value` in `gui.go`.
+proc ::bw::tablelist::cell_text {value} {
+    set idx [string first \x1f $value]
+    return [string range $value [expr {$idx + 1}] end]
+}
+
+# --- returning to an order that is not a column's
+
+# sorts the table `win` into the order of the row keys `key_list`, and forgets the columns it was
+# sorted by. a row not in `key_list` comes first among its siblings.
+proc ::bw::tablelist::sort_by_rank {win key_list} {
+    variable rank
+    array unset rank
+    set idx 0
+    foreach key $key_list {
+        set rank($key) [incr idx]
+    }
+    set previous [$win cget -sortcommand]
+    $win configure -sortcommand ::bw::tablelist::compare_rank
+    $win sort -increasing
+    $win configure -sortcommand $previous
+    array unset rank
+}
+
+# compares two of tablelist's items, whose last value is the row's key.
+proc ::bw::tablelist::compare_rank {a b} {
+    variable rank
+    set rank_list {}
+    foreach item [list $a $b] {
+        set key [lindex $item end]
+        lappend rank_list [expr {[info exists rank($key)] ? $rank($key) : 0}]
+    }
+    return [expr {[lindex $rank_list 0] - [lindex $rank_list 1]}]
+}
+
 # --- stripes belong to rows, not to positions on screen
 #
 # tablelist's `makeStripes` removes the "stripe" tag from every row and adds it back by

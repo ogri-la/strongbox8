@@ -114,7 +114,7 @@ func matched_addon(a Addon, idx_list []map[string]CatalogueAddon) (Addon, bool) 
 		ca_ptr = &ca
 		slog.Debug("matched addon to catalogue", "addon", a.Label, "rule", rule, "catalogue-addon", ca.Label)
 	} else if !a.IsIgnored {
-		slog.Info("addon not found in the catalogue", "addon", a.Label, "dir", a.DirName)
+		slog.Info("addon not found in the catalogue", core.About(addon_result_id(a.AddonsDir.Path, a)), "addon", a.Label, "dir", a.DirName)
 	}
 	return MakeAddon(*a.AddonsDir, a.InstalledAddonGroup, a.Primary, a.NFO, ca_ptr, a.SourceUpdateList), ok
 }
@@ -136,23 +136,50 @@ func match_addon_list(db []CatalogueAddon, addon_list []Addon) ([]Addon, int) {
 	return out, matched
 }
 
-// marks each catalogue addon in `result_list` installed when an addon in the addons dir at
-// `addons_dir_path` is matched to it, and unmarks the rest. changes `result_list` in place.
-func mark_installed(result_list []core.Result, addons_dir_path string) {
-	installed := mapset.NewSet[string]() // keys of matched catalogue addons
+// which catalogue addons are installed, and whether the others can be.
+type installed_index struct {
+	installed   mapset.Set[string] // keys of the catalogue addons matched to an addon in it
+	installable bool               // it exists and is available
+}
+
+// returns the installed index of the addons dir at `addons_dir_path`, from the addons dirs and addons in `result_list`.
+func find_installed_index(result_list []core.Result, addons_dir_path string) installed_index {
+	idx := installed_index{installed: mapset.NewSet[string]()}
 	for _, r := range result_list {
-		if a, is_addon := r.Item.(Addon); is_addon && a.CatalogueAddon != nil && a.AddonsDir != nil && a.AddonsDir.Path == addons_dir_path {
-			installed.Add(a.CatalogueAddon.Key())
+		switch item := r.Item.(type) {
+		case AddonsDir:
+			if item.Path == addons_dir_path {
+				idx.installable = item.Available()
+			}
+		case Addon:
+			if item.CatalogueAddon != nil && item.AddonsDir != nil && item.AddonsDir.Path == addons_dir_path {
+				idx.installed.Add(item.CatalogueAddon.Key())
+			}
 		}
 	}
+	return idx
+}
+
+// returns `ca` marked with whether it is installed in, or can be installed into, `idx`.
+func (idx installed_index) mark(ca CatalogueAddon) CatalogueAddon {
+	ca.installed, ca.installable = idx.installed.Contains(ca.Key()), idx.installable
+	return ca
+}
+
+// marks each catalogue addon in `result_list` with whether it is installed in the addons dir at
+// `addons_dir_path`, see `installed_index`. changes `result_list` in place.
+func mark_installed(result_list []core.Result, addons_dir_path string) {
+	idx := find_installed_index(result_list, addons_dir_path)
 	for i, r := range result_list {
 		ca, is_catalogue_addon := r.Item.(CatalogueAddon)
-		if !is_catalogue_addon || ca.installed == installed.Contains(ca.Key()) {
+		if !is_catalogue_addon {
 			continue
 		}
-		ca.installed = !ca.installed
-		r.Item = ca
-		result_list[i] = r
+		marked := idx.mark(ca)
+		if marked.installed == ca.installed && marked.installable == ca.installable {
+			continue
+		}
+		result_list[i] = tag_catalogue_addon_result(r, marked)
 	}
 }
 

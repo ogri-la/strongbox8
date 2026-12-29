@@ -283,13 +283,13 @@ elif test "$cmd" = "test"; then
         xvfb go test \
             -v \
             $race \
-            -timeout=60s \
+            -timeout=120s \
             ./...
         # the GUI again, with the theme editor built in
         xvfb go test \
             -v \
             $race \
-            -timeout=60s \
+            -timeout=120s \
             -tags themeeditor \
             ./ui
     )

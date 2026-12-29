@@ -2,6 +2,7 @@ package strongbox
 
 import (
 	"bw/core"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -32,10 +33,8 @@ import (
 type GUITheme string
 
 const (
-	GUI_THEME_LIGHT       GUITheme = "light"
-	GUI_THEME_DARK        GUITheme = "dark"
-	GUI_THEME_DARK_GREEN  GUITheme = "dark-green"
-	GUI_THEME_DARK_ORANGE GUITheme = "dark-orange"
+	GUI_THEME_LIGHT GUITheme = "light"
+	GUI_THEME_DARK  GUITheme = "dark"
 )
 
 // the settings file format version strongbox 8 writes.
@@ -104,10 +103,11 @@ var COL_LIST_KNOWN = []string{
 	"available-version",
 	"combined-version",
 	"game-version",
+	"uber-button",
 }
 
 // maps a column name in `ui-selected-columns` to the installed tab column showing it, a key
-// in `Addon.ItemMap`. strongbox 7 columns without an equivalent are absent.
+// in `Addon.ItemMap` or `core.COLUMN_STATUS`. strongbox 7 columns without an equivalent are absent.
 var COL_KEY_MAP = map[string]string{
 	"source":            "source",
 	"source-id":         "source-id",
@@ -122,6 +122,8 @@ var COL_KEY_MAP = map[string]string{
 	"available-version": "available-version",
 	"combined-version":  "combined-version",
 	"game-version":      "game-version",
+	"uber-button":       core.COLUMN_STATUS, // strongbox 7's button showed how an addon was doing
+	"starred":           "starred",
 }
 
 // returns the installed tab column keys for every column the installed tab offers, in
@@ -136,16 +138,43 @@ func InstalledColumnKeys() []string {
 	return key_list
 }
 
-// returns the set of installed tab column keys to show for the column names
-// `selected_columns`. unknown names are ignored.
-func SelectedColumnKeys(selected_columns []string) mapset.Set[string] {
-	key_set := mapset.NewSet[string]()
+// returns the installed tab column keys to show for the column names `selected_columns`, in the same
+// order. unknown and repeated names are ignored.
+func SelectedColumnKeys(selected_columns []string) []string {
+	key_list := []string{}
 	for _, name := range selected_columns {
-		if key, ok := COL_KEY_MAP[name]; ok {
-			key_set.Add(key)
+		if key, ok := COL_KEY_MAP[name]; ok && !slices.Contains(key_list, key) {
+			key_list = append(key_list, key)
 		}
 	}
-	return key_set
+	return key_list
+}
+
+// returns the column name used in the settings for the installed tab column `key`, or "" when there
+// is none. the inverse of `COL_KEY_MAP`.
+func column_name(key string) string {
+	for _, name := range COL_LIST_KNOWN {
+		if COL_KEY_MAP[name] == key {
+			return name
+		}
+	}
+	return ""
+}
+
+// returns `selected_columns` in the order strongbox 7 shows them, which is not the order it keeps
+// them in. unknown names come last.
+// clj: `cli.clj/sort-column-list`
+func v7_column_order(selected_columns []string) []string {
+	rank := func(name string) int {
+		if name == "tags" {
+			name = "tag-list"
+		}
+		if idx := slices.Index(COL_LIST_KNOWN, name); idx >= 0 {
+			return idx
+		}
+		return len(COL_LIST_KNOWN)
+	}
+	return slices.SortedStableFunc(slices.Values(selected_columns), func(a, b string) int { return cmp.Compare(rank(a), rank(b)) })
 }
 
 // clj: `specs.clj/default-column-list--v1`
@@ -174,16 +203,63 @@ var COL_LIST_DEFAULT_V2 = []string{
 // clj: `specs.clj/default-column-list`
 var COL_LIST_DEFAULT = COL_LIST_DEFAULT_V2
 
+// fewer columns than the default.
+var COL_LIST_SKINNY = []string{
+	"name",
+	"combined-version",
+	"game-version",
+	"uber-button",
+}
+
+// every column but the combined version, which repeats two others.
+var COL_LIST_FAT = []string{
+	"starred",
+	"source",
+	"source-id",
+	"name",
+	"description",
+	"tag-list",
+	"created-date",
+	"updated-date",
+	"dirsize",
+	"installed-version",
+	"available-version",
+	"game-version",
+	"uber-button",
+}
+
+// the columns of the search tab, in order. all are shown by default. each is a key in
+// `CatalogueAddon.ItemMap`, and is named the same in the settings.
+var SEARCH_COL_LIST = []string{
+	"starred",
+	"install",
+	"source",
+	core.ITEM_FIELD_NAME,
+	core.ITEM_FIELD_DESC,
+	"tags",
+	core.ITEM_FIELD_DATE_UPDATED,
+	"downloads",
+}
+
 // ---
 
+// a column a tab is sorted by.
+type SortPreference struct {
+	Column     string `json:"column"` // its name in the settings
+	Descending bool   `json:"descending"`
+}
+
 type Preferences struct {
-	AddonZipsToKeep          *int     `json:"addon-zips-to-keep"`          // nil is 'keep all', 0 is 'keep zero', 1 is 'keep one', etc
-	CheckForUpdate           bool     `json:"check-for-update"`            // check for a newer strongbox at startup
-	KeepUserCatalogueUpdated bool     `json:"keep-user-catalogue-updated"` // refresh the user catalogue when it is old
-	SelectedAddonsDir        string   `json:"selected-addon-dir"`
-	SelectedCatalogue        string   `json:"selected-catalogue"`
-	SelectedColumns          []string `json:"ui-selected-columns"`
-	SelectedGUITheme         GUITheme `json:"selected-gui-theme"` // preserved, has no effect in strongbox 8
+	AddonZipsToKeep          *int             `json:"addon-zips-to-keep"`          // nil is 'keep all', 0 is 'keep zero', 1 is 'keep one', etc
+	CheckForUpdate           bool             `json:"check-for-update"`            // check for a newer strongbox at startup
+	KeepUserCatalogueUpdated bool             `json:"keep-user-catalogue-updated"` // refresh the user catalogue when it is old
+	SelectedAddonsDir        string           `json:"selected-addon-dir"`
+	SelectedCatalogue        string           `json:"selected-catalogue"`
+	SelectedColumns          []string         `json:"ui-selected-columns"`
+	SortColumns              []SortPreference `json:"ui-sort-columns"` // the first is sorted by first
+	SearchColumns            []string         `json:"ui-search-columns"`
+	SearchSortColumns        []SortPreference `json:"ui-search-sort-columns"`
+	SelectedGUITheme         GUITheme         `json:"selected-gui-theme"`
 }
 
 type SettingsSpec struct {
@@ -195,6 +271,21 @@ type Settings struct {
 	AddonsDirList         []AddonsDir         `json:"addon-dir-list"` // note: do not rename 'addons-dir-list'
 	CatalogueLocationList []CatalogueLocation `json:"catalogue-location-list"`
 	Preferences           Preferences         `json:"preferences"`
+}
+
+// the themes of strongbox 7 that strongbox 8 does not have => the nearest it has.
+var OLD_GUI_THEMES = map[string]GUITheme{"dark-green": GUI_THEME_DARK, "dark-orange": GUI_THEME_DARK}
+
+// returns the theme named `name` in a settings file, and an issue when there is no such theme.
+func theme_from_file(name string) (GUITheme, []Issue) {
+	if theme, is_old := OLD_GUI_THEMES[name]; is_old {
+		return theme, []Issue{debug_issue("replacing the theme '%s' with '%s'", name, theme)}
+	}
+	switch theme := GUITheme(name); theme {
+	case GUI_THEME_LIGHT, GUI_THEME_DARK:
+		return theme, nil
+	}
+	return GUI_THEME_LIGHT, []Issue{warn_issue("no such theme, using '%s': %q", GUI_THEME_LIGHT, name)}
 }
 
 func NewSettings() Settings {
@@ -209,6 +300,9 @@ func NewSettings() Settings {
 			SelectedAddonsDir:        "",
 			SelectedCatalogue:        DEFAULT_CATALOGUE_LOC.Name,
 			SelectedColumns:          slices.Clone(COL_LIST_DEFAULT),
+			SortColumns:              []SortPreference{},
+			SearchColumns:            slices.Clone(SEARCH_COL_LIST),
+			SearchSortColumns:        []SortPreference{},
 			SelectedGUITheme:         GUI_THEME_LIGHT,
 		},
 	}
@@ -216,7 +310,7 @@ func NewSettings() Settings {
 
 // --- issues
 
-// a problem found while reading settings, logged by the caller at `Level`.
+// a problem found while reading something, logged by the caller at `Level`.
 type Issue struct {
 	Level   slog.Level
 	Message string
@@ -232,6 +326,10 @@ func debug_issue(format string, args ...any) Issue {
 // returns a DEBUG issue for input that was discarded.
 func discard_issue(format string, args ...any) Issue {
 	return Issue{Level: slog.LevelDebug, Message: fmt.Sprintf(format, args...), Discarded: true}
+}
+
+func info_issue(format string, args ...any) Issue {
+	return Issue{Level: slog.LevelInfo, Message: fmt.Sprintf(format, args...)}
 }
 
 func warn_issue(format string, args ...any) Issue {
@@ -307,13 +405,16 @@ type spec_file struct {
 }
 
 type preferences_file struct {
-	AddonZipsToKeep          lenient[int]      `json:"addon-zips-to-keep"`
-	CheckForUpdate           lenient[bool]     `json:"check-for-update"`
-	KeepUserCatalogueUpdated lenient[bool]     `json:"keep-user-catalogue-updated"`
-	SelectedAddonDir         lenient[string]   `json:"selected-addon-dir"`
-	SelectedCatalogue        lenient[string]   `json:"selected-catalogue"`
-	SelectedColumns          lenient[[]string] `json:"ui-selected-columns"`
-	SelectedGUITheme         lenient[string]   `json:"selected-gui-theme"`
+	AddonZipsToKeep          lenient[int]              `json:"addon-zips-to-keep"`
+	CheckForUpdate           lenient[bool]             `json:"check-for-update"`
+	KeepUserCatalogueUpdated lenient[bool]             `json:"keep-user-catalogue-updated"`
+	SelectedAddonDir         lenient[string]           `json:"selected-addon-dir"`
+	SelectedCatalogue        lenient[string]           `json:"selected-catalogue"`
+	SelectedColumns          lenient[[]string]         `json:"ui-selected-columns"`
+	SortColumns              lenient[[]SortPreference] `json:"ui-sort-columns"`
+	SearchColumns            lenient[[]string]         `json:"ui-search-columns"`
+	SearchSortColumns        lenient[[]SortPreference] `json:"ui-search-sort-columns"`
+	SelectedGUITheme         lenient[string]           `json:"selected-gui-theme"`
 }
 
 type addons_dir_file struct {
@@ -502,9 +603,34 @@ func preferences_from_file(pf preferences_file) (Preferences, []Issue) {
 		bad("ui-selected-columns", pf.SelectedColumns.Raw)
 	} else if pf.SelectedColumns.ok() && len(pf.SelectedColumns.Val) > 0 {
 		prefs.SelectedColumns = pf.SelectedColumns.Val
-		if mapset.NewSet(prefs.SelectedColumns...).Equal(mapset.NewSet(COL_LIST_DEFAULT_V1...)) {
-			issue_list = append(issue_list, debug_issue("replacing the old default column list with the current default"))
-			prefs.SelectedColumns = slices.Clone(COL_LIST_DEFAULT)
+	}
+
+	// the columns to sort by in the preference `key`, those with an unknown name left out
+	sort_columns := func(key string, val lenient[[]SortPreference], is_known func(string) bool) []SortPreference {
+		sort_list := []SortPreference{}
+		if val.Bad {
+			bad(key, val.Raw)
+		} else if val.ok() {
+			for _, sort := range val.Val {
+				if !is_known(sort.Column) {
+					issue_list = append(issue_list, warn_issue("not sorting by an unknown column: %q", sort.Column))
+					continue
+				}
+				sort_list = append(sort_list, sort)
+			}
+		}
+		return sort_list
+	}
+	is_search_column := func(column string) bool { return slices.Contains(SEARCH_COL_LIST, column) }
+	prefs.SortColumns = sort_columns("ui-sort-columns", pf.SortColumns, func(column string) bool { return COL_KEY_MAP[column] != "" })
+	prefs.SearchSortColumns = sort_columns("ui-search-sort-columns", pf.SearchSortColumns, is_search_column)
+
+	if pf.SearchColumns.Bad {
+		bad("ui-search-columns", pf.SearchColumns.Raw)
+	} else if pf.SearchColumns.ok() {
+		known := slices.DeleteFunc(slices.Clone(pf.SearchColumns.Val), func(column string) bool { return !is_search_column(column) })
+		if len(known) > 0 {
+			prefs.SearchColumns = known
 		}
 	}
 
@@ -546,13 +672,21 @@ func settings_from_v7(f settings_file, ad_list []addons_dir_file) (Settings, []I
 
 	prefs, pref_issues := preferences_from_file(f.Preferences.Val)
 	issue_list = append(issue_list, pref_issues...)
+	if mapset.NewSet(prefs.SelectedColumns...).Equal(mapset.NewSet(COL_LIST_DEFAULT_V1...)) {
+		// only on import: a strongbox 8 user has these columns because they chose them
+		issue_list = append(issue_list, debug_issue("replacing the old default column list with the current default"))
+		prefs.SelectedColumns = slices.Clone(COL_LIST_DEFAULT)
+	}
+	prefs.SelectedColumns = v7_column_order(prefs.SelectedColumns)
 	prefs.SelectedAddonsDir = first_string(f.SelectedAddonDir)
 	prefs.SelectedCatalogue = first_string(f.SelectedCatalogue, f.SelectedCatalog)
 	if f.SelectedCatalog.ok() && f.SelectedCatalogue.ok() {
 		issue_list = append(issue_list, debug_issue("'selected-catalog' is set and will be ignored"))
 	}
 	if theme := first_string(f.GUITheme); theme != "" {
-		prefs.SelectedGUITheme = GUITheme(theme)
+		gui_theme, theme_issues := theme_from_file(theme)
+		prefs.SelectedGUITheme = gui_theme
+		issue_list = append(issue_list, theme_issues...)
 	}
 	settings.Preferences = prefs
 
@@ -588,7 +722,9 @@ func settings_from_v8(f settings_file, ad_list []addons_dir_file) (Settings, []I
 	prefs.SelectedCatalogue = first_string(f.Preferences.Val.SelectedCatalogue, f.SelectedCatalogue)
 	// pre-releases also wrote a top-level 'gui-theme'
 	if theme := first_string(f.Preferences.Val.SelectedGUITheme, f.GUITheme); theme != "" {
-		prefs.SelectedGUITheme = GUITheme(theme)
+		gui_theme, theme_issues := theme_from_file(theme)
+		prefs.SelectedGUITheme = gui_theme
+		issue_list = append(issue_list, theme_issues...)
 	}
 	settings.Preferences = prefs
 
@@ -837,12 +973,30 @@ func load_settings(cfg_file string, v7 V7Paths, user_catalogue_file string, avai
 // keyval set when the settings must not be written back.
 const KV_SETTINGS_READ_ONLY = "strongbox.settings.read-only"
 
+// returns the theme in strongbox 8's settings file `cfg_file` or, when there is none, strongbox 7's, for
+// use before the settings are loaded. anything that prevents that gives the light theme, and is reported
+// once they are.
+func SavedTheme(cfg_file PathToFile, v7_cfg_file PathToFile) GUITheme {
+	if !core.FileExists(cfg_file) {
+		cfg_file = v7_cfg_file
+	}
+	b, err := os.ReadFile(cfg_file)
+	if err != nil {
+		return GUI_THEME_LIGHT
+	}
+	parsed, err := parse_settings(b, core.DirExists)
+	if err != nil {
+		return GUI_THEME_LIGHT
+	}
+	return parsed.Settings.Preferences.SelectedGUITheme
+}
+
 // reads the settings from disk, upgrades them and stores them in app state, along with a
 // result per catalogue location and per addons dir.
 // a settings file that cannot be read is not an error: the defaults are used instead.
 // the selected addons dir is tagged so the GUI expands its children.
 func LoadSettings(app *core.App) {
-	slog.Info("loading settings")
+	slog.Debug("loading settings")
 	paths := get_paths(app)
 	v7 := V7Paths{
 		CfgFile:           paths["strongbox.paths.v7-cfg-file"],

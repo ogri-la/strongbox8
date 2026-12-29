@@ -2,15 +2,18 @@ package strongbox
 
 import (
 	"bw/core"
+	"errors"
 	"fmt"
 	"log/slog"
-	"os/exec"
 	"reflect"
 	"strconv"
 	"strings"
 )
 
-const TAB_LABEL_INSTALLED = "installed"
+const (
+	TAB_LABEL_INSTALLED = "installed"
+	TAB_LABEL_SEARCH    = "search"
+)
 
 // the strongbox provider: the interface strongbox presents to boardwalk.
 // 'services' are the functions the provider exposes to the system and the user. they can
@@ -107,6 +110,25 @@ func can_install(app *core.App) bool {
 	return err == nil
 }
 
+// returns `true` when an addon in the selected addons dir can be updated.
+func can_update(app *core.App) bool {
+	addons_dir, err := install_target_dir(app)
+	return err == nil && len(updateable_addons(app, addons_dir)) > 0
+}
+
+// returns what to ask before removing the addons dirs at `path_list`.
+func confirm_remove_addons_dir(path_list ...PathToDir) string {
+	return fmt.Sprintf("Remove the addons directory %s from strongbox?\nNo files are deleted, it can be added again at any time.", strings.Join(path_list, ", "))
+}
+
+// changes the user's preferences with `fn` and saves the settings.
+func change_preferences(app *core.App, fn func(*Preferences)) {
+	apply_settings(app, func(s Settings) Settings {
+		fn(&s.Preferences)
+		return s
+	})
+}
+
 // returns the labels of the selected addons, joined.
 func selected_labels(args core.ServiceFnArgs) string {
 	labels := []string{}
@@ -125,36 +147,61 @@ func selected_ids(args core.ServiceFnArgs) []string {
 	return ids
 }
 
+// returns a form field's default value: `fn` of the selected addons dir, or "" when there is none.
+func from_addons_dir(fn func(AddonsDir) string) func(*core.App, map[string]any) string {
+	return func(_ *core.App, args map[string]any) string {
+		if r, ok := args["selected"].(*core.Result); ok {
+			if ad, ok := r.Item.(AddonsDir); ok {
+				return fn(ad)
+			}
+		}
+		return ""
+	}
+}
+
 // --- services
 
 const (
-	SERVICE_ID_NEW_ADDONS_DIR      = "new-addons-dir"
-	SERVICE_ID_INSTALL_FROM_FILE   = "install-addon-from-file"
-	SERVICE_ID_IMPORT_ADDON        = "import-addon"
-	SERVICE_ID_UPDATE_ALL          = "update-all"
-	SERVICE_ID_REFRESH             = "refresh"
-	SERVICE_ID_SWITCH_CATALOGUE    = "switch-catalogue"
-	SERVICE_ID_REFRESH_USER_CAT    = "refresh-user-catalogue"
-	SERVICE_ID_PREFERENCES         = "preferences"
-	SERVICE_ID_INSTALL_CAT_ADDON   = "install-catalogue-addon"
-	SERVICE_ID_UNINSTALL_ADDON     = "uninstall-addon"
-	SERVICE_ID_REMOVE_ADDONS_DIR   = "remove-addons-dir"
-	SERVICE_ID_SELECT_ADDONS_DIR   = "select-addons-dir"
-	SERVICE_ID_SET_GAME_TRACK      = "set-game-track"
-	SERVICE_ID_SET_STRICTNESS      = "set-strictness"
-	SERVICE_ID_BROWSE_ADDONS_DIR   = "browse-addons-dir"
-	SERVICE_ID_CHECK_ADDON         = "check-addon"
-	SERVICE_ID_UPDATE_ADDON        = "update-addon"
-	SERVICE_ID_REINSTALL_ADDON     = "reinstall-addon"
-	SERVICE_ID_ADDON_RELEASES      = "addon-releases"
-	SERVICE_ID_SWITCH_SOURCE       = "switch-source"
-	SERVICE_ID_PIN_ADDON           = "pin-addon"
-	SERVICE_ID_UNPIN_ADDON         = "unpin-addon"
-	SERVICE_ID_IGNORE_ADDON        = "ignore-addon"
-	SERVICE_ID_STOP_IGNORING_ADDON = "stop-ignoring-addon"
-	SERVICE_ID_STAR_ADDON          = "star-addon"
-	SERVICE_ID_STAR_CAT_ADDON      = "star-catalogue-addon"
-	SERVICE_ID_UNSTAR_CAT_ADDON    = "unstar-catalogue-addon"
+	SERVICE_ID_NEW_ADDONS_DIR          = "new-addons-dir"
+	SERVICE_ID_INSTALL_FROM_FILE       = "install-addon-from-file"
+	SERVICE_ID_IMPORT_ADDON            = "import-addon"
+	SERVICE_ID_UPDATE_ALL              = "update-all"
+	SERVICE_ID_REFRESH                 = "refresh"
+	SERVICE_ID_CLEAR_HTTP_CACHE        = "clear-http-cache"
+	SERVICE_ID_CLEAR_ADDON_ZIPS        = "clear-addon-zips"
+	SERVICE_ID_CLEAR_CATALOGUES        = "clear-catalogues"
+	SERVICE_ID_CLEAR_LOG_FILES         = "clear-log-files"
+	SERVICE_ID_CLEAR_ALL               = "clear-all"
+	SERVICE_ID_SWITCH_CATALOGUE        = "switch-catalogue"
+	SERVICE_ID_REFRESH_USER_CAT        = "refresh-user-catalogue"
+	SERVICE_ID_ZIPS_TO_KEEP            = "addon-zips-to-keep"
+	SERVICE_ID_TOGGLE_KEEP_USER_CAT    = "toggle-keep-user-catalogue-updated"
+	SERVICE_ID_TOGGLE_CHECK_FOR_UPDATE = "toggle-check-for-update"
+	SERVICE_ID_STATISTICS              = "statistics"
+	SERVICE_ID_BROWSE_SELECTED_DIR     = "browse-selected-addons-dir"
+	SERVICE_ID_REMOVE_SELECTED_DIR     = "remove-selected-addons-dir"
+	SERVICE_ID_INSTALL_CAT_ADDON       = "install-catalogue-addon"
+	SERVICE_ID_UNINSTALL_ADDON         = "uninstall-addon"
+	SERVICE_ID_REMOVE_ADDONS_DIR       = "remove-addons-dir"
+	SERVICE_ID_SELECT_ADDONS_DIR       = "select-addons-dir"
+	SERVICE_ID_SET_GAME_TRACK          = "set-game-track"
+	SERVICE_ID_SET_STRICTNESS          = "set-strictness"
+	SERVICE_ID_BROWSE_ADDONS_DIR       = "browse-addons-dir"
+	SERVICE_ID_CHECK_ADDON             = "check-addon"
+	SERVICE_ID_UPDATE_ADDON            = "update-addon"
+	SERVICE_ID_REINSTALL_ADDON         = "reinstall-addon"
+	SERVICE_ID_ADDON_RELEASES          = "addon-releases"
+	SERVICE_ID_SWITCH_SOURCE           = "switch-source"
+	SERVICE_ID_PIN_ADDON               = "pin-addon"
+	SERVICE_ID_UNPIN_ADDON             = "unpin-addon"
+	SERVICE_ID_IGNORE_ADDON            = "ignore-addon"
+	SERVICE_ID_STOP_IGNORING_ADDON     = "stop-ignoring-addon"
+	SERVICE_ID_FIX_METADATA            = "fix-addon-metadata"
+	SERVICE_ID_STAR_ADDON              = "star-addon"
+	SERVICE_ID_UNSTAR_ADDON            = "unstar-addon"
+	SERVICE_ID_FIND_SIMILAR            = "find-similar"
+	SERVICE_ID_STAR_CAT_ADDON          = "star-catalogue-addon"
+	SERVICE_ID_UNSTAR_CAT_ADDON        = "unstar-catalogue-addon"
 )
 
 // returns the services for addons dirs.
@@ -212,7 +259,8 @@ func addons_dir_services() core.ServiceGroup {
 				Description: "Choose which version of WoW this addons directory is for.",
 				Interface: core.ServiceInterface{ArgDefList: []core.ArgDef{
 					selected_argdef(),
-					{ID: "game-track", Label: "Game track", Widget: core.InputWidgetSelection, Choice: game_track_choice},
+					{ID: "game-track", Label: "Game track", Widget: core.InputWidgetSelection, Choice: game_track_choice,
+						DefaultArgsFn: from_addons_dir(func(ad AddonsDir) string { return GameTrackLabel(ad.GameTrackID) })},
 				}},
 				Accepts: accepts_one[AddonsDir](),
 				Fn: func(app *core.App, args core.ServiceFnArgs) core.ServiceResult {
@@ -230,7 +278,8 @@ func addons_dir_services() core.ServiceGroup {
 				Description: "When strict, only releases for this game track are installed. When relaxed, the nearest game track is used when there is none.",
 				Interface: core.ServiceInterface{ArgDefList: []core.ArgDef{
 					selected_argdef(),
-					{ID: "strict", Label: "Strict", Widget: core.InputWidgetCheckbox, Default: "true", Parser: core.ParseTruthyFalseyAsBool},
+					{ID: "strict", Label: "Strict", Widget: core.InputWidgetCheckbox, Parser: core.ParseTruthyFalseyAsBool,
+						DefaultArgsFn: from_addons_dir(func(ad AddonsDir) string { return strconv.FormatBool(ad.Strict) })},
 				}},
 				Accepts: accepts_one[AddonsDir](),
 				Fn: func(app *core.App, args core.ServiceFnArgs) core.ServiceResult {
@@ -248,16 +297,12 @@ func addons_dir_services() core.ServiceGroup {
 				Applicable: func(_ *core.App, selected []core.Result) bool {
 					return any_item(selected, func(ad AddonsDir) bool { return ad.Available() })
 				},
-				Fn: func(_ *core.App, args core.ServiceFnArgs) core.ServiceResult {
+				Fn: func(app *core.App, args core.ServiceFnArgs) core.ServiceResult {
+					err_list := []error{}
 					for _, ad := range selected_items[AddonsDir](args) {
-						cmd := exec.Command("xdg-open", ad.Path)
-						if err := cmd.Start(); err != nil {
-							slog.Warn("failed to open the file manager", "path", ad.Path, "error", err)
-							continue
-						}
-						go cmd.Wait() // detached, the file manager outlives the call
+						err_list = append(err_list, app.OpenLink(core.FileURL(ad.Path)))
 					}
-					return core.ServiceResult{}
+					return service_result(errors.Join(err_list...), "failed to open the file manager")
 				},
 			},
 			{
@@ -269,7 +314,7 @@ func addons_dir_services() core.ServiceGroup {
 					for _, ad := range selected_items[AddonsDir](args) {
 						paths = append(paths, ad.Path)
 					}
-					return fmt.Sprintf("Remove the addons directory %s from strongbox?\nNo files are deleted, it can be added again at any time.", strings.Join(paths, ", "))
+					return confirm_remove_addons_dir(paths...)
 				},
 				Fn: func(app *core.App, args core.ServiceFnArgs) core.ServiceResult {
 					for _, ad := range selected_items[AddonsDir](args) {
@@ -422,6 +467,15 @@ func addon_services() core.ServiceGroup {
 				},
 			},
 			{
+				ID: SERVICE_ID_FIX_METADATA, Label: "Fix metadata",
+				Description: "Remove strongbox's damaged information about this addon, so it can be managed again. Any pin is lost.",
+				Interface:   selection, Accepts: accepts_many[Addon](),
+				Applicable: func(_ *core.App, selected []core.Result) bool { return any_item(selected, metadata_damaged) },
+				Fn: func(app *core.App, args core.ServiceFnArgs) core.ServiceResult {
+					return service_result(FixAddonMetadata(app, selected_results(args)), "failed to fix metadata")
+				},
+			},
+			{
 				ID: SERVICE_ID_STAR_ADDON, Label: "Star", Description: "Add this addon to your user catalogue.",
 				Interface: selection, Accepts: accepts_many[Addon](),
 				Applicable: func(_ *core.App, selected []core.Result) bool {
@@ -435,6 +489,34 @@ func addon_services() core.ServiceGroup {
 						if err := StarCatalogueAddon(app, *a.CatalogueAddon); err != nil {
 							return service_result(err, "failed to star")
 						}
+					}
+					return core.ServiceResult{}
+				},
+			},
+			{
+				ID: SERVICE_ID_UNSTAR_ADDON, Label: "Unstar", Description: "Remove this addon from your user catalogue.",
+				Interface: selection, Accepts: accepts_many[Addon](),
+				Applicable: func(_ *core.App, selected []core.Result) bool {
+					return any_item(selected, func(a Addon) bool { return a.CatalogueAddon != nil && a.CatalogueAddon.Starred() })
+				},
+				Fn: func(app *core.App, args core.ServiceFnArgs) core.ServiceResult {
+					for _, a := range selected_items[Addon](args) {
+						if a.CatalogueAddon == nil {
+							continue
+						}
+						if err := UnstarCatalogueAddon(app, *a.CatalogueAddon); err != nil {
+							return service_result(err, "failed to unstar")
+						}
+					}
+					return core.ServiceResult{}
+				},
+			},
+			{
+				ID: SERVICE_ID_FIND_SIMILAR, Label: "Find similar", Description: "Search the catalogue for this addon's name.",
+				Interface: selection, Accepts: accepts_one[Addon](),
+				Fn: func(app *core.App, args core.ServiceFnArgs) core.ServiceResult {
+					for _, a := range selected_items[Addon](args) {
+						app.DispatchAction(core.Action{Type: core.ACTION_SEARCH_TAB, Payload: core.TabSearch{Tab: TAB_LABEL_SEARCH, Text: a.Label}})
 					}
 					return core.ServiceResult{}
 				},
@@ -475,6 +557,7 @@ func catalogue_services() core.ServiceGroup {
 			{
 				ID: SERVICE_ID_INSTALL_CAT_ADDON, Label: "Install", Description: "Install into the selected addons directory.",
 				Interface: selection, Accepts: accepts_many[CatalogueAddon](),
+				AppliesTo:  func(r core.Result) bool { return !r.Item.(CatalogueAddon).Installed() },
 				Applicable: func(app *core.App, _ []core.Result) bool { return can_install(app) },
 				Fn: func(app *core.App, args core.ServiceFnArgs) core.ServiceResult {
 					app.DispatchAction(core.Action{Type: core.ACTION_SWITCH_TAB, Payload: TAB_LABEL_INSTALLED})
@@ -599,7 +682,7 @@ func app_services() core.ServiceGroup {
 			},
 			{
 				ID: SERVICE_ID_UPDATE_ALL, Label: "Update all", Description: "Update every addon that has an update.",
-				Applicable: func(app *core.App, _ []core.Result) bool { return can_install(app) },
+				Applicable: func(app *core.App, _ []core.Result) bool { return can_update(app) },
 				Fn: func(app *core.App, _ core.ServiceFnArgs) core.ServiceResult {
 					return service_result(UpdateAll(app), "failed to update")
 				},
@@ -607,9 +690,11 @@ func app_services() core.ServiceGroup {
 			{
 				ID: SERVICE_ID_REFRESH, Label: "Refresh", Description: "Reload the addons directory and catalogue, and check addons for updates.",
 				Fn: func(app *core.App, _ core.ServiceFnArgs) core.ServiceResult {
+					app.ExpireHTTPCache()
+					app.RestartAllLogCounts() // loading the addons again logs what is still wrong
 					if ad, err := selected_addon_dir(app); err == nil && ad.Available() {
 						if err := ReloadAddonsDir(app, ad); err != nil {
-							slog.Warn("failed to reload addons directory", "error", err)
+							slog.Warn("failed to reload addons directory", core.About(ad.Path), "addons-dir", ad.Path, "error", err)
 						}
 					}
 					background_refresh(app)
@@ -617,7 +702,38 @@ func app_services() core.ServiceGroup {
 				},
 			},
 			{
-				ID: SERVICE_ID_PREFERENCES, Label: "Preferences", Description: "Change how strongbox behaves.",
+				ID: SERVICE_ID_CLEAR_HTTP_CACHE, Label: "Clear HTTP cache", Description: "Delete stored answers from addon hosts.",
+				Fn: func(app *core.App, _ core.ServiceFnArgs) core.ServiceResult {
+					return service_result(app.ClearHTTPCache(), "failed to clear the HTTP cache")
+				},
+			},
+			{
+				ID: SERVICE_ID_CLEAR_ADDON_ZIPS, Label: "Clear addon zips", Description: "Delete the zip files downloaded to the selected addons directory.",
+				Applicable: func(app *core.App, _ []core.Result) bool { return can_install(app) },
+				Fn: func(app *core.App, _ core.ServiceFnArgs) core.ServiceResult {
+					return service_result(ClearAddonZips(app), "failed to clear addon zips")
+				},
+			},
+			{
+				ID: SERVICE_ID_CLEAR_CATALOGUES, Label: "Clear catalogues", Description: "Delete downloaded catalogues. Your own catalogue is kept.",
+				Fn: func(app *core.App, _ core.ServiceFnArgs) core.ServiceResult {
+					return service_result(ClearCatalogues(app), "failed to clear catalogues")
+				},
+			},
+			{
+				ID: SERVICE_ID_CLEAR_LOG_FILES, Label: "Clear log files", Description: "Delete the log files written by '--debug'.",
+				Fn: func(app *core.App, _ core.ServiceFnArgs) core.ServiceResult {
+					return service_result(app.ClearLogFiles(), "failed to clear log files")
+				},
+			},
+			{
+				ID: SERVICE_ID_CLEAR_ALL, Label: "Clear all", Description: "Delete stored answers, downloaded addon zips, catalogues and log files.",
+				Fn: func(app *core.App, _ core.ServiceFnArgs) core.ServiceResult {
+					return service_result(ClearAll(app), "failed to clear everything")
+				},
+			},
+			{
+				ID: SERVICE_ID_ZIPS_TO_KEEP, Label: "Addon zips to keep", Description: "How many downloaded zips to keep for each addon.",
 				Interface: core.ServiceInterface{ArgDefList: []core.ArgDef{
 					{ID: "addon-zips-to-keep", Label: "Downloaded zips to keep per addon", Widget: core.InputWidgetTextField, Parser: parse_zips_to_keep,
 						Description: "blank keeps every zip",
@@ -627,24 +743,61 @@ func app_services() core.ServiceGroup {
 							}
 							return ""
 						}},
-					{ID: "keep-user-catalogue-updated", Label: "Keep the user catalogue updated", Widget: core.InputWidgetCheckbox, Parser: core.ParseTruthyFalseyAsBool,
-						DefaultFn: func(app *core.App) string {
-							return strconv.FormatBool(FindSettings(app).Preferences.KeepUserCatalogueUpdated)
-						}},
-					{ID: "check-for-update", Label: "Check for a newer strongbox at startup", Widget: core.InputWidgetCheckbox, Parser: core.ParseTruthyFalseyAsBool,
-						DefaultFn: func(app *core.App) string { return strconv.FormatBool(FindSettings(app).Preferences.CheckForUpdate) }},
 				}},
 				Fn: func(app *core.App, args core.ServiceFnArgs) core.ServiceResult {
 					zips, _ := arg(args, "addon-zips-to-keep").(*int)
-					keep, _ := arg(args, "keep-user-catalogue-updated").(bool)
-					check, _ := arg(args, "check-for-update").(bool)
-					apply_settings(app, func(s Settings) Settings {
-						s.Preferences.AddonZipsToKeep = zips
-						s.Preferences.KeepUserCatalogueUpdated = keep
-						s.Preferences.CheckForUpdate = check
-						return s
-					})
+					change_preferences(app, func(prefs *Preferences) { prefs.AddonZipsToKeep = zips })
 					return core.ServiceResult{}
+				},
+			},
+			{
+				ID: SERVICE_ID_TOGGLE_KEEP_USER_CAT, Label: "Keep user catalogue updated", Description: "Refresh your own catalogue when it is old, or stop.",
+				Fn: func(app *core.App, _ core.ServiceFnArgs) core.ServiceResult {
+					change_preferences(app, func(prefs *Preferences) { prefs.KeepUserCatalogueUpdated = !prefs.KeepUserCatalogueUpdated })
+					return core.ServiceResult{}
+				},
+			},
+			{
+				ID: SERVICE_ID_TOGGLE_CHECK_FOR_UPDATE, Label: "Check for a newer strongbox at startup", Description: "Look for a newer strongbox each time it starts, or stop.",
+				Fn: func(app *core.App, _ core.ServiceFnArgs) core.ServiceResult {
+					change_preferences(app, func(prefs *Preferences) { prefs.CheckForUpdate = !prefs.CheckForUpdate })
+					return core.ServiceResult{}
+				},
+			},
+			{
+				ID: SERVICE_ID_STATISTICS, Label: "Statistics", Description: "Count addons, and show GitHub's request limit.",
+				Fn: func(app *core.App, _ core.ServiceFnArgs) core.ServiceResult {
+					ShowStats(app)
+					return core.ServiceResult{}
+				},
+			},
+			{
+				ID: SERVICE_ID_BROWSE_SELECTED_DIR, Label: "Browse addons directory", Description: "Open the selected addons directory in the file manager.",
+				Applicable: func(app *core.App, _ []core.Result) bool { return can_install(app) },
+				Fn: func(app *core.App, _ core.ServiceFnArgs) core.ServiceResult {
+					ad, err := install_target_dir(app)
+					if err == nil {
+						err = app.OpenLink(core.FileURL(ad.Path))
+					}
+					return service_result(err, "failed to open the file manager")
+				},
+			},
+			{
+				ID: SERVICE_ID_REMOVE_SELECTED_DIR, Label: "Remove addons directory", Description: "Remove the selected addons directory from strongbox. No files are deleted.",
+				Applicable: func(app *core.App, _ []core.Result) bool { _, err := selected_addon_dir(app); return err == nil },
+				Confirm: func(app *core.App, _ core.ServiceFnArgs) string {
+					ad, err := selected_addon_dir(app)
+					if err != nil {
+						return ""
+					}
+					return confirm_remove_addons_dir(ad.Path)
+				},
+				Fn: func(app *core.App, _ core.ServiceFnArgs) core.ServiceResult {
+					ad, err := selected_addon_dir(app)
+					if err == nil {
+						RemoveAddonsDir(app, ad.Path)
+					}
+					return service_result(err, "failed to remove the addons directory")
 				},
 			},
 		},
@@ -676,7 +829,9 @@ func provider() []core.ServiceGroup {
 
 // ---
 
-type StrongboxProvider struct{}
+type StrongboxProvider struct {
+	app *core.App // for what its menus list
+}
 
 var _ core.Provider = (*StrongboxProvider)(nil)
 
@@ -688,25 +843,79 @@ func (sp *StrongboxProvider) ServiceList() []core.ServiceGroup {
 	return provider()
 }
 
+func (sp *StrongboxProvider) Status(app *core.App) core.StatusText {
+	return core.StatusText{Text: status_line(current_stats(app)), ServiceID: SERVICE_ID_STATISTICS}
+}
+
+func (sp *StrongboxProvider) Tabs() []core.TabParts {
+	return []core.TabParts{{
+		Tab:          TAB_LABEL_INSTALLED,
+		ServiceIDs:   []string{SERVICE_ID_UPDATE_ALL},
+		EmptyMessage: "Welcome to strongbox.\nAdd the directory your addons are in with \"File > New addons directory\".",
+	}, {
+		Tab:            TAB_LABEL_SEARCH,
+		ServiceIDs:     []string{SERVICE_ID_INSTALL_CAT_ADDON},
+		NoMatchMessage: "No addons found.",
+		FilterList: []core.TabFilter{
+			{Column: "starred", Label: "starred only", Only: symbol_starred},
+			{Column: "source", Label: "host"},
+			{Column: "tags", Label: "tags", Separator: TAG_SEPARATOR},
+		},
+	}}
+}
+
+// returns an item for each catalogue, ticked when it is the one in use.
+func catalogue_menu_items(settings Settings) []core.MenuItem {
+	return Map(settings.CatalogueLocationList, func(cat_loc CatalogueLocation) core.MenuItem {
+		return core.MenuItem{
+			Name: cat_loc.Label, ServiceID: SERVICE_ID_SWITCH_CATALOGUE, ArgList: []core.KeyVal{{Key: "catalogue", Val: cat_loc.Name}},
+			Ticked: preference_ticked(func(prefs Preferences) bool { return prefs.SelectedCatalogue == cat_loc.Name }),
+		}
+	})
+}
+
+// returns a function giving what `fn` says of the user's preferences now.
+func preference_ticked(fn func(Preferences) bool) func(*core.App) bool {
+	return func(app *core.App) bool { return fn(FindSettings(app).Preferences) }
+}
+
+// the settings are loaded as the provider starts, before its menus are asked for.
 func (sp *StrongboxProvider) Menu() []core.Menu {
+	catalogue_items := catalogue_menu_items(FindSettings(sp.app))
 	return []core.Menu{
 		{Name: "File", MenuItemList: []core.MenuItem{
 			{Name: "Install addon from file", ServiceID: SERVICE_ID_INSTALL_FROM_FILE},
 			{Name: "Import addon", ServiceID: SERVICE_ID_IMPORT_ADDON},
 			core.MENU_SEP,
 			{Name: "New addons directory", ServiceID: SERVICE_ID_NEW_ADDONS_DIR},
+			{Name: "Browse addons directory", ServiceID: SERVICE_ID_BROWSE_SELECTED_DIR},
+			{Name: "Remove addons directory", ServiceID: SERVICE_ID_REMOVE_SELECTED_DIR},
 			core.MENU_SEP,
 			{Name: "Update all", ServiceID: SERVICE_ID_UPDATE_ALL},
 		}},
 		{Name: "View", MenuItemList: []core.MenuItem{
-			{Name: "Refresh", ServiceID: SERVICE_ID_REFRESH},
+			{Name: "Refresh", ServiceID: SERVICE_ID_REFRESH, Key: "F5"},
+			{Name: "Statistics", ServiceID: SERVICE_ID_STATISTICS},
 		}},
-		{Name: "Catalogue", MenuItemList: []core.MenuItem{
-			{Name: "Switch catalogue", ServiceID: SERVICE_ID_SWITCH_CATALOGUE},
-			{Name: "Refresh user catalogue", ServiceID: SERVICE_ID_REFRESH_USER_CAT},
+		{Name: "Catalogue", MenuItemList: append(catalogue_items,
+			core.MENU_SEP,
+			core.MenuItem{Name: "Refresh user catalogue", ServiceID: SERVICE_ID_REFRESH_USER_CAT},
+		)},
+		{Name: "Cache", MenuItemList: []core.MenuItem{
+			{Name: "Clear HTTP cache", ServiceID: SERVICE_ID_CLEAR_HTTP_CACHE},
+			{Name: "Clear addon zips", ServiceID: SERVICE_ID_CLEAR_ADDON_ZIPS},
+			{Name: "Clear catalogues", ServiceID: SERVICE_ID_CLEAR_CATALOGUES},
+			{Name: "Clear log files", ServiceID: SERVICE_ID_CLEAR_LOG_FILES},
+			core.MENU_SEP,
+			{Name: "Clear all", ServiceID: SERVICE_ID_CLEAR_ALL},
 		}},
 		{Name: "Preferences", MenuItemList: []core.MenuItem{
-			{Name: "Preferences", ServiceID: SERVICE_ID_PREFERENCES},
+			{Name: "Keep user catalogue updated", ServiceID: SERVICE_ID_TOGGLE_KEEP_USER_CAT,
+				Ticked: preference_ticked(func(prefs Preferences) bool { return prefs.KeepUserCatalogueUpdated })},
+			{Name: "Check for a newer strongbox at startup", ServiceID: SERVICE_ID_TOGGLE_CHECK_FOR_UPDATE,
+				Ticked: preference_ticked(func(prefs Preferences) bool { return prefs.CheckForUpdate })},
+			core.MENU_SEP,
+			{Name: "Addon zips to keep", ServiceID: SERVICE_ID_ZIPS_TO_KEEP},
 		}},
 	}
 }
@@ -714,7 +923,7 @@ func (sp *StrongboxProvider) Menu() []core.Menu {
 // ---
 
 func Provider(app *core.App) *StrongboxProvider {
-	return &StrongboxProvider{}
+	return &StrongboxProvider{app: app}
 }
 
 // https://vitaneri.com/posts/implementing-map-filter-and-reduce-using-generic-in-go

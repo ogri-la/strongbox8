@@ -93,11 +93,11 @@ func fx_addon_zip(t *testing.T, label, version string, toc_lines ...string) []by
 // the selected catalogue: EveryAddon on both GitHub and WoWInterface, plus an addon the
 // searches should not find.
 func fx_catalogue() []byte {
-	entry := func(name, label, source, source_id, url, description string) map[string]any {
+	entry := func(name, label, source, source_id, url, description string, downloads int, tags ...string) map[string]any {
 		return map[string]any{
 			"name": name, "label": label, "source": source, "source-id": source_id, "url": url,
 			"description": description, "game-track-list": []string{"retail"},
-			"updated-date": "2026-01-01T00:00:00Z", "tag-list": []string{}, "download-count": 1,
+			"updated-date": "2026-01-01T00:00:00Z", "tag-list": append([]string{}, tags...), "download-count": downloads,
 		}
 	}
 	b, _ := json.Marshal(map[string]any{
@@ -105,9 +105,9 @@ func fx_catalogue() []byte {
 		"datestamp": "2026-01-01",
 		"total":     3,
 		"addon-summary-list": []map[string]any{
-			entry("everyaddon", "EveryAddon", "github", fx_everyaddon_gh, fx_everyaddon_url, "Does what no other addon does"),
-			entry("everyaddon", "EveryAddon", "wowinterface", fx_everyaddon_wi, "https://www.wowinterface.com/downloads/info"+fx_everyaddon_wi, "Does what no other addon does"),
-			entry("otheraddon", "OtherAddon", "github", "example/otheraddon", "https://github.com/example/otheraddon", "Something else entirely"),
+			entry("everyaddon", "EveryAddon", "github", fx_everyaddon_gh, fx_everyaddon_url, "Does what no other addon does", 11816, "bags"),
+			entry("everyaddon", "EveryAddon", "wowinterface", fx_everyaddon_wi, "https://www.wowinterface.com/downloads/info"+fx_everyaddon_wi, "Does what no other addon does", 23, "bags", "bank"),
+			entry("otheraddon", "OtherAddon", "github", "example/otheraddon", "https://github.com/example/otheraddon", "Something else entirely", 2824),
 		},
 	})
 	return b
@@ -129,6 +129,7 @@ func fx_v7_config(v7_addons_dir string) []byte {
 			{"addon-dir": v7_addons_dir, "game-track": "retail", "strict?": true},
 		},
 		"selected-addon-dir": v7_addons_dir,
+		"gui-theme":          "dark-orange",
 		"selected-catalogue": "short",
 		"preferences": map[string]any{
 			"addon-zips-to-keep":  2,
@@ -145,6 +146,7 @@ func fx_routes(t *testing.T) map[string]http_utils.Fixture {
 		fx_catalogue_url:                 {Body: fx_catalogue()},
 		fx_full_catalogue_url:            {Body: fx_catalogue()},
 		strongbox.STRONGBOX_RELEASES_URL: {Body: []byte(`[{"tag_name": "0.0.1"}]`)},
+		strongbox.GITHUB_RATE_LIMIT_URL:  {Body: []byte(`{"resources": {"core": {"limit": 60, "remaining": 41, "reset": 2000000000}}}`)},
 
 		fx_github_releases_url(fx_everyaddon_gh):                      {Body: fx_github_releases(fx_everyaddon_gh, "EveryAddon", "1.2.3")},
 		fx_github_asset_url(fx_everyaddon_gh, "EveryAddon", "1.2.3"):  {Body: fx_addon_zip(t, "EveryAddon", "1.2.3", "## X-WoWI-ID: "+fx_everyaddon_wi)},
@@ -194,6 +196,15 @@ func (p *fx_person) errors() []string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return slices.Clone(p.error_log)
+}
+
+// returns the errors reported so far and forgets them, for a step expecting one.
+func (p *fx_person) take_errors() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	taken := p.error_log
+	p.error_log = nil
+	return taken
 }
 
 // ---
@@ -335,7 +346,8 @@ type workflow_env struct {
 	v7_addons_dir string // imported from strongbox 7's settings
 	v7_cfg_file   string
 	v7_cfg        []byte
-	zip_file      string // an addon zip on disk, for installing from a file
+	zip_file      string   // an addon zip on disk, for installing from a file
+	opened        []string // what was opened outside the app
 }
 
 // `.toc` notes that set the Tcl variable `::pwned` when placed in a script unescaped, with a Latin-1 byte.
@@ -410,6 +422,21 @@ func workflow_subtests(env *workflow_env) []struct {
 			}
 			assert.Equal(t, []string{"source", "name", "description", "combined-version", "game-version"}, col_list)
 		}},
+		{"the theme is carried over from strongbox 7, and kept when it is changed", func(t *testing.T) {
+			saved := func() string {
+				gui.WaitForIdle()
+				b, err := os.ReadFile(filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "strongbox8", "config.json"))
+				require.NoError(t, err)
+				report, err := strongbox.InspectSettings(b, core.DirExists)
+				require.NoError(t, err)
+				return string(report.Settings.Preferences.SelectedGUITheme)
+			}
+			assert.Contains(t, gui.MenuItems("View"), "✔ Dark theme")
+			assert.Equal(t, "dark", saved())
+			require.True(t, gui.ChooseMenuItem("View", "Light theme"))
+			assert.Contains(t, gui.MenuItems("View"), "✔ Light theme")
+			assert.Equal(t, "light", saved())
+		}},
 		{"text from a .toc file is shown and never evaluated", func(t *testing.T) {
 			id := "addon:" + env.v7_addons_dir + "#dir:Hostile"
 			require.True(t, has_row(gui, installed, id))
@@ -439,6 +466,67 @@ func workflow_subtests(env *workflow_env) []struct {
 			present := has_row(gui, installed, env.addons_dir)
 			assert.True(t, present, "addons dir row")
 		}},
+		{"the columns chosen and how they are sorted are kept", func(t *testing.T) {
+			saved := func() ui.TableLayout {
+				gui.WaitForIdle()
+				b, err := os.ReadFile(filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "strongbox8", "config.json"))
+				require.NoError(t, err)
+				report, err := strongbox.InspectSettings(b, core.DirExists)
+				require.NoError(t, err)
+				return installed_layout(report.Settings.Preferences)
+			}
+			tab := gui.GetTab(installed)
+			before := tab.Layout()
+			assert.Equal(t, before.Columns, saved().Columns)
+
+			skinny := installed_presets()[1]
+			expected := ui.TableLayout{Columns: append([]string{"tags"}, skinny.Columns...), Sort: []ui.SortColumn{{Column: core.COLUMN_STATUS, Descending: true}, {Column: core.ITEM_FIELD_NAME}}}
+			tab.ChangeLayout(expected)
+			assert.Equal(t, expected, tab.Layout())
+			assert.Equal(t, expected, saved())
+			tab.ChangeLayout(ui.TableLayout{Columns: append(before.Columns, "starred", core.COLUMN_STATUS)})
+			assert.Empty(t, saved().Sort)
+		}},
+		{"the menus show and change what is chosen", func(t *testing.T) {
+			choose := func(menu string, item string) {
+				require.True(t, gui.ChooseMenuItem(menu, item), item)
+				gui.WaitForIdle()
+			}
+			assert.Subset(t, gui.MenuItems("Catalogue"), []string{"✔ Short (default)", "Full"})
+			choose("Catalogue", "Full")
+			assert.Equal(t, "full", strongbox.FindSettings(app).Preferences.SelectedCatalogue)
+			assert.Subset(t, gui.MenuItems("Catalogue"), []string{"Short (default)", "✔ Full"})
+			choose("Catalogue", "Short (default)")
+			assert.Nil(t, gui.GetCurrentTab().GUIForm)
+
+			const check = "Check for a newer strongbox at startup"
+			before := strongbox.FindSettings(app).Preferences.CheckForUpdate
+			assert.True(t, before)
+			assert.Contains(t, gui.MenuItems("Preferences"), "✔ "+check)
+			choose("Preferences", check)
+			assert.Contains(t, gui.MenuItems("Preferences"), check)
+			b, err := os.ReadFile(filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "strongbox8", "config.json"))
+			require.NoError(t, err)
+			assert.Contains(t, string(b), `"check-for-update": false`)
+			choose("Preferences", check)
+
+			choose("File", "Browse addons directory")
+			assert.Equal(t, []string{env.addons_dir}, env.opened)
+			env.opened = nil
+		}},
+		{"addons are counted in the status bar and the statistics", func(t *testing.T) {
+			assert.Equal(t, "3 addons in catalogue, 2 addon dirs", gui.StatusText())
+			gui.SetActiveTab(installed)
+			require.True(t, gui.ChooseMenuItem("View", "Statistics"))
+			gui.WaitForIdle()
+			assert.Contains(t, gui.GetTab(installed).PropertyValues(), "60", "GitHub's limit")
+			gui.GetTab(installed).CloseProperties()
+			assert.False(t, has_row(gui, installed, strongbox.ID_STATS))
+		}},
+		{"the selected addons dir is in bold", func(t *testing.T) {
+			assert.Equal(t, ui.GUI_FONT_BOLD, row_option(gui, installed, env.addons_dir, "-font"))
+			assert.Equal(t, "", row_option(gui, installed, env.v7_addons_dir, "-font"))
+		}},
 		{"searching shows only matching catalogue addons", func(t *testing.T) {
 			gui.SetActiveTab("search")
 			gui.TkSync(func() { gui.GetTab("search").ApplySearchFilter("everyaddon") })
@@ -446,9 +534,32 @@ func workflow_subtests(env *workflow_env) []struct {
 			assert.Equal(t, "0", row_option(gui, "search", "catalogue-addon:wowinterface/"+fx_everyaddon_wi, "-hide"))
 			assert.Equal(t, "1", row_option(gui, "search", "catalogue-addon:github/example/otheraddon", "-hide"))
 		}},
+		{"search results sort by number of downloads", func(t *testing.T) {
+			var actual []string
+			var sort_err, read_err error
+			gui.TkSync(func() {
+				tab := gui.GetTab("search")
+				sort_err = tab.SortByColumn("downloads")
+				actual, read_err = tab.ColumnText("downloads")
+			})
+			assert.NoError(t, sort_err)
+			assert.NoError(t, read_err)
+			assert.Equal(t, []string{"23", "2,824", "11,816"}, actual)
+		}},
 		{"installing from the search tab installs into the selected addons dir", func(t *testing.T) {
-			choose_from_context_menu(t, gui, strongbox.SERVICE_ID_INSTALL_CAT_ADDON, "catalogue-addon:github/"+fx_everyaddon_gh)
-			gui.TkSync(func() { gui.GetTab("search").ApplySearchFilter("") })
+			search := gui.GetTab(strongbox.TAB_LABEL_SEARCH)
+			assert.False(t, search.ButtonEnabled(strongbox.SERVICE_ID_INSTALL_CAT_ADDON))
+			assert.Equal(t, "install", row_cell(gui, "search", "catalogue-addon:github/"+fx_everyaddon_gh, "install"))
+			search.SelectRows("catalogue-addon:github/" + fx_everyaddon_gh)
+			gui.WaitForIdle()
+			require.True(t, search.ButtonEnabled(strongbox.SERVICE_ID_INSTALL_CAT_ADDON))
+			search.PressButton(strongbox.SERVICE_ID_INSTALL_CAT_ADDON)
+			gui.WaitForIdle()
+			gui.TkSync(func() { search.ApplySearchFilter("") })
+			assert.Equal(t, gui.GetTab(installed), gui.GetCurrentTab())
+			assert.False(t, search.ButtonEnabled(strongbox.SERVICE_ID_INSTALL_CAT_ADDON), "it is installed")
+			assert.NotEmpty(t, row_option(gui, "search", "catalogue-addon:github/"+fx_everyaddon_gh, "-foreground"), "dimmed")
+			assert.Empty(t, row_option(gui, "search", "catalogue-addon:github/example/otheraddon", "-foreground"))
 
 			assert.Equal(t, "1.2.3", toc_version(t, everyaddon_dir))
 			assert.NoDirExists(t, filepath.Join(env.v7_addons_dir, "EveryAddon"))
@@ -457,10 +568,72 @@ func workflow_subtests(env *workflow_env) []struct {
 			assert.NotNil(t, a.CatalogueAddon, "matched against the catalogue")
 			assert.Equal(t, "1.2.3", row_cell(gui, installed, everyaddon_id(), "combined-version"))
 			assert.False(t, marked_for_update(gui, everyaddon_id()))
-			assert.Equal(t, "installed", row_cell(gui, "search", "catalogue-addon:github/"+fx_everyaddon_gh, "installed"))
-			assert.Equal(t, "", row_cell(gui, "search", "catalogue-addon:github/example/otheraddon", "installed"))
+			assert.Equal(t, "installed", row_cell(gui, "search", "catalogue-addon:github/"+fx_everyaddon_gh, "install"))
+			assert.Equal(t, "install", row_cell(gui, "search", "catalogue-addon:github/example/otheraddon", "install"))
+		}},
+		{"an installed addon is starred and unstarred", func(t *testing.T) {
+			star := func() string { return row_cell(gui, installed, everyaddon_id(), "starred") }
+			assert.Equal(t, "☆", star())
+			assert.False(t, enabled_in_context_menu(t, gui, strongbox.SERVICE_ID_UNSTAR_ADDON, everyaddon_id()))
+			choose_from_context_menu(t, gui, strongbox.SERVICE_ID_STAR_ADDON, everyaddon_id())
+			assert.Equal(t, "★", star())
+			choose_from_context_menu(t, gui, strongbox.SERVICE_ID_UNSTAR_ADDON, everyaddon_id())
+			assert.Equal(t, "☆", star())
+		}},
+		{"the search tab is filtered", func(t *testing.T) {
+			search := gui.GetTab(strongbox.TAB_LABEL_SEARCH)
+			github, wowi, other := "catalogue-addon:github/"+fx_everyaddon_gh, "catalogue-addon:wowinterface/"+fx_everyaddon_wi, "catalogue-addon:github/example/otheraddon"
+			shown := func() []string {
+				gui.WaitForIdle()
+				out := []string{}
+				for _, id := range []string{github, wowi, other} {
+					if row_option(gui, "search", id, "-hide") == "0" {
+						out = append(out, id)
+					}
+				}
+				return out
+			}
+			search.ChooseFilter("source", "github")
+			assert.Equal(t, []string{github, other}, shown())
+			search.ChooseFilter("tags", "bags")
+			assert.Equal(t, []string{github}, shown())
+			search.ChooseFilter("source")
+			assert.Equal(t, []string{github, wowi}, shown())
+			search.ChooseFilter("tags")
+
+			search.ChooseFilter("starred", "★")
+			assert.Empty(t, shown())
+			assert.Equal(t, "No addons found.", search.MessageShown())
+			choose_from_context_menu(t, gui, strongbox.SERVICE_ID_STAR_CAT_ADDON, other)
+			assert.Equal(t, []string{other}, shown(), "starred while filtered")
+			assert.Equal(t, "installed", row_cell(gui, "search", github, "install"), "starring keeps what is known of the others")
+			choose_from_context_menu(t, gui, strongbox.SERVICE_ID_UNSTAR_CAT_ADDON, other)
+			assert.Empty(t, shown())
+			// the filter is left on, for the next step to clear
+		}},
+		{"the search tab's columns are kept", func(t *testing.T) {
+			search := gui.GetTab(strongbox.TAB_LABEL_SEARCH)
+			assert.Equal(t, strongbox.SEARCH_COL_LIST, search.Layout().Columns)
+			expected := ui.TableLayout{Columns: []string{"install", core.ITEM_FIELD_NAME}, Sort: []ui.SortColumn{{Column: "downloads", Descending: true}}}
+			search.ChangeLayout(expected)
+			gui.WaitForIdle()
+			b, err := os.ReadFile(filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "strongbox8", "config.json"))
+			require.NoError(t, err)
+			report, err := strongbox.InspectSettings(b, core.DirExists)
+			require.NoError(t, err)
+			assert.Equal(t, expected, search_layout(report.Settings.Preferences))
+			search.ChangeLayout(ui.TableLayout{Columns: strongbox.SEARCH_COL_LIST})
+		}},
+		{"similar addons are found in the search tab", func(t *testing.T) {
+			gui.SetActiveTab(installed)
+			choose_from_context_menu(t, gui, strongbox.SERVICE_ID_FIND_SIMILAR, everyaddon_id())
+			assert.Equal(t, gui.GetTab(strongbox.TAB_LABEL_SEARCH), gui.GetCurrentTab())
+			assert.Equal(t, "0", row_option(gui, "search", "catalogue-addon:wowinterface/"+fx_everyaddon_wi, "-hide"))
+			assert.Equal(t, "1", row_option(gui, "search", "catalogue-addon:github/example/otheraddon", "-hide"))
+			gui.TkSync(func() { gui.GetTab("search").ApplySearchFilter("") })
 		}},
 		{"a new release is found on refresh and the row is marked", func(t *testing.T) {
+			assert.False(t, gui.GetTab(installed).ButtonEnabled(strongbox.SERVICE_ID_UPDATE_ALL))
 			env.ft.Set(fx_github_releases_url(fx_everyaddon_gh), http_utils.Fixture{Body: fx_github_releases(fx_everyaddon_gh, "EveryAddon", "1.2.4", "1.2.3")})
 			env.ft.Set(fx_github_asset_url(fx_everyaddon_gh, "EveryAddon", "1.2.4"), http_utils.Fixture{Body: fx_addon_zip(t, "EveryAddon", "1.2.4", "## X-WoWI-ID: "+fx_everyaddon_wi)})
 			choose_from_menu(t, gui, strongbox.SERVICE_ID_REFRESH)
@@ -469,12 +642,45 @@ func workflow_subtests(env *workflow_env) []struct {
 			assert.True(t, marked_for_update(gui, everyaddon_id()))
 			assert.Equal(t, "1.2.4", row_cell(gui, installed, everyaddon_id(), "combined-version"))
 			assert.Equal(t, "1.2.3", toc_version(t, everyaddon_dir), "nothing is installed until the user asks")
+			assert.Equal(t, "✔ ↦", row_cell(gui, installed, everyaddon_id(), core.COLUMN_STATUS))
+			assert.True(t, gui.GetTab(installed).ButtonEnabled(strongbox.SERVICE_ID_UPDATE_ALL))
+		}},
+		{"the cache menu clears what was downloaded", func(t *testing.T) {
+			data_dir := filepath.Join(os.Getenv("XDG_DATA_HOME"), "strongbox8")
+			catalogue := filepath.Join(data_dir, "short-catalogue.json")
+			zip_glob := filepath.Join(env.addons_dir, "*--*.zip")
+			count := func(glob string) int {
+				path_list, _ := filepath.Glob(glob)
+				return len(path_list)
+			}
+			require.NotZero(t, count(filepath.Join(data_dir, "cache", "*")))
+			choose_from_menu(t, gui, strongbox.SERVICE_ID_CLEAR_HTTP_CACHE)
+			assert.Zero(t, count(filepath.Join(data_dir, "cache", "*")))
+
+			require.NotZero(t, count(zip_glob))
+			choose_from_menu(t, gui, strongbox.SERVICE_ID_CLEAR_ADDON_ZIPS)
+			assert.Zero(t, count(zip_glob))
+
+			require.FileExists(t, catalogue)
+			choose_from_menu(t, gui, strongbox.SERVICE_ID_CLEAR_CATALOGUES)
+			assert.NoFileExists(t, catalogue)
+			assert.Equal(t, "installed", row_cell(gui, "search", "catalogue-addon:github/"+fx_everyaddon_gh, "install"), "still listed")
+
+			choose_from_menu(t, gui, strongbox.SERVICE_ID_REFRESH)
+			assert.FileExists(t, catalogue)
+			assert.True(t, marked_for_update(gui, everyaddon_id()))
+			choose_from_menu(t, gui, strongbox.SERVICE_ID_CLEAR_LOG_FILES)
+			choose_from_menu(t, gui, strongbox.SERVICE_ID_CLEAR_ALL)
+			assert.NoFileExists(t, catalogue)
+			assert.Zero(t, count(filepath.Join(data_dir, "cache", "*")))
 		}},
 		{"updating installs the new release and clears the mark", func(t *testing.T) {
 			choose_from_context_menu(t, gui, strongbox.SERVICE_ID_UPDATE_ADDON, everyaddon_id())
 			assert.Equal(t, "1.2.4", toc_version(t, everyaddon_dir))
 			assert.Equal(t, "1.2.4", everyaddon().InstalledVersion)
 			assert.False(t, marked_for_update(gui, everyaddon_id()))
+			assert.Equal(t, "✔", row_cell(gui, installed, everyaddon_id(), core.COLUMN_STATUS))
+			assert.False(t, gui.GetTab(installed).ButtonEnabled(strongbox.SERVICE_ID_UPDATE_ALL))
 		}},
 		{"a pinned addon is not updated", func(t *testing.T) {
 			choose_from_context_menu(t, gui, strongbox.SERVICE_ID_PIN_ADDON, everyaddon_id())
@@ -510,6 +716,24 @@ func workflow_subtests(env *workflow_env) []struct {
 			assert.True(t, enabled_in_context_menu(t, gui, strongbox.SERVICE_ID_UNINSTALL_ADDON, everyaddon_id()))
 			assert.True(t, marked_for_update(gui, everyaddon_id()))
 		}},
+		{"damaged metadata is fixed from the context menu", func(t *testing.T) {
+			damaged_dir := filepath.Join(env.addons_dir, "DamagedAddon")
+			require.NoError(t, os.MkdirAll(damaged_dir, 0o755))
+			require.NoError(t, os.WriteFile(filepath.Join(damaged_dir, "DamagedAddon.toc"), []byte("## Interface: 110000\n## Title: DamagedAddon\n## Version: 1.0\n"), 0o644))
+			require.NoError(t, os.WriteFile(filepath.Join(damaged_dir, ".strongbox.json"), []byte("{}"), 0o644))
+			choose_from_menu(t, gui, strongbox.SERVICE_ID_REFRESH)
+
+			id := installed_addon(gui, "DamagedAddon").ID
+			assert.Equal(t, "(ignored) 1.0", row_cell(gui, installed, id, "combined-version"))
+			assert.Equal(t, "⚠ 1 ⚪", row_cell(gui, installed, id, core.COLUMN_STATUS))
+			assert.False(t, enabled_in_context_menu(t, gui, strongbox.SERVICE_ID_FIX_METADATA, everyaddon_id()))
+			choose_from_context_menu(t, gui, strongbox.SERVICE_ID_FIX_METADATA, id)
+
+			assert.NoFileExists(t, filepath.Join(damaged_dir, ".strongbox.json"))
+			assert.Equal(t, "1.0", row_cell(gui, installed, id, "combined-version"))
+			assert.Equal(t, "✔", row_cell(gui, installed, id, core.COLUMN_STATUS))
+			assert.False(t, enabled_in_context_menu(t, gui, strongbox.SERVICE_ID_FIX_METADATA, id))
+		}},
 		{"an addon is installed from a zip file", func(t *testing.T) {
 			service, err := app.FindService(strongbox.SERVICE_ID_INSTALL_FROM_FILE)
 			require.NoError(t, err)
@@ -521,6 +745,20 @@ func workflow_subtests(env *workflow_env) []struct {
 			require.NotNil(t, r)
 			present := has_row(gui, installed, r.ID)
 			assert.True(t, present, "LocalAddon row")
+		}},
+		{"a zip file for another game track is refused and says why", func(t *testing.T) {
+			service, err := app.FindService(strongbox.SERVICE_ID_INSTALL_FROM_FILE)
+			require.NoError(t, err)
+			zip_file := filepath.Join(t.TempDir(), "ClassicAddon.zip")
+			contents := fx_addon_zip(t, "ClassicAddon", "1.0", "## Interface: 11507")
+			require.NoError(t, os.WriteFile(zip_file, contents, 0o644))
+			require.Empty(t, env.person.errors())
+			submit_form(t, gui, service, []core.KeyVal{{Key: "zipfiles", Val: zip_file}}, nil)
+
+			assert.NoDirExists(t, filepath.Join(env.addons_dir, "ClassicAddon"))
+			actual := env.person.take_errors()
+			require.Len(t, actual, 1)
+			assert.Contains(t, actual[0], "the zip file is for Classic and the addons directory is for Retail")
 		}},
 		{"an addon is imported by URL and added to the user catalogue", func(t *testing.T) {
 			service, err := app.FindService(strongbox.SERVICE_ID_IMPORT_ADDON)
@@ -547,6 +785,36 @@ func workflow_subtests(env *workflow_env) []struct {
 			assert.Equal(t, "1.3.0", a.AvailableVersion)
 			assert.Equal(t, "wowinterface", row_cell(gui, installed, everyaddon_id(), "source"))
 			assert.Equal(t, "1.2.4", toc_version(t, everyaddon_dir), "switching source installs nothing")
+		}},
+		{"properties shows and changes the addons directory", func(t *testing.T) {
+			selected := selected_results(t, gui, env.addons_dir)
+			tab := gui.GetTab(installed)
+			gui.SetActiveTab(installed)
+			gui.TkSync(func() { tab.OpenProperties(env.addons_dir) })
+
+			form_values := func(service_id string) []string {
+				service, enabled := context_menu_service(t, gui, selected_results(t, gui, env.addons_dir), service_id)
+				require.True(t, enabled)
+				tab.OpenForm(service, core.SelectionArgs(service, selected_results(t, gui, env.addons_dir)).ArgList)
+				out := []string{}
+				gui.TkSync(func() {
+					for _, field := range tab.GUIForm.Fields[:len(tab.GUIForm.Fields)-1] {
+						out = append(out, field.Input.Get())
+					}
+				})
+				tab.CloseForm()
+				return out
+			}
+			assert.Equal(t, []string{"true"}, form_values(strongbox.SERVICE_ID_SET_STRICTNESS))
+			assert.Equal(t, []string{"Retail"}, form_values(strongbox.SERVICE_ID_SET_GAME_TRACK))
+
+			service, _ := context_menu_service(t, gui, selected, strongbox.SERVICE_ID_SET_STRICTNESS)
+			submit_form(t, gui, service, core.SelectionArgs(service, selected).ArgList, map[string]string{"strict": "false"})
+			assert.False(t, app.GetResult(env.addons_dir).Item.(strongbox.AddonsDir).Strict)
+			assert.Equal(t, []string{"false"}, form_values(strongbox.SERVICE_ID_SET_STRICTNESS), "the form starts at the current value")
+
+			choose_from_context_menu(t, gui, strongbox.SERVICE_ID_BROWSE_ADDONS_DIR, env.addons_dir)
+			assert.Equal(t, []string{env.addons_dir}, env.opened)
 		}},
 		{"declining to uninstall removes nothing", func(t *testing.T) {
 			env.person.will_answer(false)
@@ -577,6 +845,7 @@ func workflow_subtests(env *workflow_env) []struct {
 			require.Len(t, settings.AddonsDirList, 1)
 			assert.Equal(t, env.v7_addons_dir, settings.AddonsDirList[0].Path)
 			assert.Nil(t, app.GetResult(env.addons_dir))
+			assert.Equal(t, "", gui.GetTab(installed).MessageShown())
 		}},
 		{"the user catalogue is refreshed from the menu", func(t *testing.T) {
 			choose_from_menu(t, gui, strongbox.SERVICE_ID_REFRESH_USER_CAT)
@@ -592,6 +861,15 @@ func workflow_subtests(env *workflow_env) []struct {
 			assert.Equal(t, "full", strongbox.FindSettings(app).Preferences.SelectedCatalogue)
 			assert.True(t, has_row(gui, "search", "catalogue-addon:github/"+fx_everyaddon_gh))
 			assert.True(t, has_row(gui, "search", "catalogue-addon:github/"+fx_someaddon_gh), "user catalogue addons are listed too")
+		}},
+		{"with no addons dir the installed tab says how to add one", func(t *testing.T) {
+			env.person.will_answer(true)
+			require.True(t, gui.ChooseMenuItem("File", "Remove addons directory"))
+			gui.WaitForIdle()
+			assert.Len(t, env.person.questions(), 1)
+			assert.Contains(t, gui.MenuItems("File"), "(Browse addons directory)")
+			assert.Contains(t, gui.MenuItems("File"), "(Remove addons directory)")
+			assert.Contains(t, gui.GetTab(installed).MessageShown(), "New addons directory")
 		}},
 		{"no request went unanswered and no service failed", func(t *testing.T) {
 			assert.Empty(t, env.ft.Unrouted())

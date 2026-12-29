@@ -9,9 +9,11 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"math"
 	"os"
 	"path"
+	"path/filepath"
 	"slices"
 	"strings"
 	"unicode"
@@ -56,10 +58,8 @@ func safe_entry_name(name string) bool {
 	if name == "" || strings.HasPrefix(name, "/") || (len(name) > 1 && name[1] == ':') {
 		return false
 	}
-	for _, seg := range strings.Split(name, "/") {
-		if seg == ".." {
-			return false
-		}
+	if slices.Contains(strings.Split(name, "/"), "..") {
+		return false
 	}
 	clean := path.Clean(name)
 	return clean != "." && !strings.HasPrefix(clean, "../")
@@ -230,6 +230,51 @@ func inspect_zipfile(zipfile string) (ZipReport, error) {
 		})
 	}
 	return zip_report(entry_list), nil
+}
+
+// returns the game tracks the zip file at `zipfile` is for: those of every .toc file directly inside
+// a top-level directory, read as an installed addon's are. empty when none are known.
+// a .toc file over `MAX_SMALL_FILE` is ignored.
+// returns an error when the zip file or a .toc file in it cannot be read.
+func zip_game_tracks(zipfile PathToFile) (mapset.Set[GameTrackID], error) {
+	fh, err := zip.OpenReader(zipfile)
+	if err != nil {
+		return nil, fmt.Errorf("failed to open .zip file for reading: %w", err)
+	}
+	defer fh.Close()
+
+	game_tracks := mapset.NewSet[GameTrackID]()
+	for _, f := range fh.File {
+		name := normalise_entry_name(f.Name) // "EveryAddon/EveryAddon.toc"
+		if strings.Count(name, "/") != 1 || path.Ext(name) != ".toc" || !f.Mode().IsRegular() {
+			continue
+		}
+		b, err := read_zip_entry(f, MAX_SMALL_FILE)
+		if err != nil {
+			return nil, err
+		}
+		if int64(len(b)) > MAX_SMALL_FILE {
+			slog.Debug("ignoring .toc file, it is too large", "zipfile", zipfile, "file", name)
+			continue
+		}
+		contents := strings.TrimPrefix(string(b), "\uFEFF")
+		game_tracks.Append(coerce_toc_data(parse_toc_file(contents), filepath.FromSlash(name)).GameTrackIDSet.ToSlice()...)
+	}
+	return game_tracks, nil
+}
+
+// returns the contents of `f`, reading at most `max_size`+1 bytes whatever size it declares.
+func read_zip_entry(f *zip.File, max_size int64) ([]byte, error) {
+	r, err := f.Open()
+	if err != nil {
+		return nil, fmt.Errorf("failed to read %s: %w", f.Name, err)
+	}
+	defer r.Close()
+	b, err := io.ReadAll(io.LimitReader(r, max_size+1))
+	if err != nil {
+		return nil, fmt.Errorf("failed to read %s: %w", f.Name, err)
+	}
+	return b, nil
 }
 
 // returns at most three of `names`, sorted, joined for an error message, with an ellipsis

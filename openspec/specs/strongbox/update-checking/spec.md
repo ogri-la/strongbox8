@@ -67,13 +67,13 @@ When the versions are equal but neither the `.toc` files nor the installed game 
 
 ### Requirement: Checks run in parallel and show progress
 
-Checking all addons SHALL check addons concurrently, with a bounded number of simultaneous requests. Each addon SHALL be marked busy while it is checked. A failure checking one addon SHALL be logged at WARN level for that addon and SHALL NOT stop the others. The user SHALL be able to check one or several selected addons on demand.
+Checking all addons SHALL check addons concurrently, with a bounded number of simultaneous requests. Each addon SHALL be marked busy while it is checked. A failure checking one addon SHALL be logged at WARN about that addon and SHALL NOT stop the others. The user SHALL be able to check one or several selected addons on demand.
 
 #### Scenario: One host fails
 
 - **WHEN** github returns HTTP 500 for one addon and the other addons' hosts respond
 - **THEN** the other addons are checked and marked
-- **AND** a WARN names the failed addon
+- **AND** the failed addon's row shows `1 warning`
 
 #### Scenario: Busy marker
 
@@ -82,20 +82,25 @@ Checking all addons SHALL check addons concurrently, with a bounded number of si
 
 ### Requirement: Checks see new releases
 
-An update check SHALL NOT be answered from an HTTP response cached more than one hour earlier.
+An update check SHALL NOT be answered from an HTTP response stored more than one hour earlier, unless the host confirms it has not changed or refuses the request because its request limit is reached.
 
 #### Scenario: Release published after the first check
 
 - **WHEN** an addon was checked two hours ago, a new release has been published since, and the user checks again
 - **THEN** the new release is offered as the update
 
+#### Scenario: Request limit reached
+
+- **WHEN** an addon was checked two hours ago, GitHub's request limit is reached, and the user checks again
+- **THEN** the updates found two hours ago are still offered and a WARN is logged
+
 ### Requirement: GitHub token
 
-When the `GITHUB_TOKEN` environment variable is set when strongbox starts, requests to GitHub's API (`api.github.com`) SHALL be authenticated with it. The variable SHALL be read once, at startup. The token SHALL be sent only to `api.github.com` over HTTPS, SHALL NOT be sent to any other host, including GitHub hosts that downloads redirect to, and SHALL NOT be stored in application state, written to disk or logged. A GitHub rate-limit response SHALL be reported to the user as the request quota being exceeded.
+When the `GITHUB_TOKEN` environment variable is set when strongbox starts, requests to GitHub's API (`api.github.com`) SHALL be authenticated with it. The variable SHALL be read once, at startup. The token SHALL be sent only to `api.github.com` over HTTPS, SHALL NOT be sent to any other host, including GitHub hosts that downloads redirect to, and SHALL NOT be stored in application state, written to disk or logged. A GitHub rate-limit response that no stored response answers SHALL be reported to the user as the request quota being exceeded.
 
 #### Scenario: Rate limited
 
-- **WHEN** the GitHub API responds with HTTP 403 and no requests remaining
+- **WHEN** the GitHub API responds with HTTP 403 and no requests remaining, and no stored response exists
 - **THEN** the user is told GitHub's request quota has been exceeded
 
 #### Scenario: Token sent to the API only
@@ -108,3 +113,17 @@ When the `GITHUB_TOKEN` environment variable is set when strongbox starts, reque
 
 - **WHEN** `GITHUB_TOKEN` is changed in the environment after strongbox has started
 - **THEN** requests carry the token read at startup
+
+### Requirement: Updates for another game track
+
+Checking an addon that can be updated SHALL log a WARN about the addon when its update is not for the addons dir's own game track, naming both. When the user checks or updates an addon, its counts SHALL be restarted first.
+
+#### Scenario: Another game track
+
+- **WHEN** an addon in a relaxed retail addons dir has an update for classic only
+- **THEN** checking it logs a WARN about it that the update is for Classic and the addons dir is for Retail
+
+#### Scenario: Updated
+
+- **WHEN** an addon with that warning is updated
+- **THEN** its row no longer counts the warning

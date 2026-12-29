@@ -24,7 +24,7 @@ func find_provider_service(t *testing.T, id string) core.Service {
 
 // every service the menus refer to exists.
 func TestMenuServicesExist(t *testing.T) {
-	for _, menu := range (&StrongboxProvider{}).Menu() {
+	for _, menu := range Provider(test_app_with_settings(t, NewSettings())).Menu() {
 		for _, item := range menu.MenuItemList {
 			if item.ServiceID != "" {
 				find_provider_service(t, item.ServiceID)
@@ -57,31 +57,104 @@ func TestParseZipsToKeep(t *testing.T) {
 }
 
 // changed preferences are saved straight away.
-func TestPreferencesService(t *testing.T) {
+func TestPreferenceServices(t *testing.T) {
 	app := test_app_with_settings(t, NewSettings())
 	two := 2
-	given := core.ServiceFnArgs{ArgList: []core.KeyVal{
-		{Key: "addon-zips-to-keep", Val: &two},
-		{Key: "keep-user-catalogue-updated", Val: false},
-		{Key: "check-for-update", Val: false},
-	}}
-	result := find_provider_service(t, SERVICE_ID_PREFERENCES).Fn(app, given)
-	assert.NoError(t, result.Err)
-
-	actual := saved_settings(t, app).Preferences
-	assert.Equal(t, &two, actual.AddonZipsToKeep)
-	assert.False(t, actual.KeepUserCatalogueUpdated)
+	call := func(id string, args core.ServiceFnArgs) Preferences {
+		assert.NoError(t, find_provider_service(t, id).Fn(app, args).Err)
+		actual := saved_settings(t, app).Preferences
+		assert.Equal(t, FindSettings(app).Preferences.AddonZipsToKeep, actual.AddonZipsToKeep)
+		return actual
+	}
+	assert.Equal(t, &two, call(SERVICE_ID_ZIPS_TO_KEEP, core.MakeServiceFnArgs("addon-zips-to-keep", &two)).AddonZipsToKeep)
+	none := core.NewServiceFnArgs()
+	assert.True(t, call(SERVICE_ID_TOGGLE_KEEP_USER_CAT, none).KeepUserCatalogueUpdated)
+	assert.False(t, call(SERVICE_ID_TOGGLE_KEEP_USER_CAT, none).KeepUserCatalogueUpdated)
+	actual := call(SERVICE_ID_TOGGLE_CHECK_FOR_UPDATE, none)
 	assert.False(t, actual.CheckForUpdate)
-	assert.Equal(t, &two, FindSettings(app).Preferences.AddonZipsToKeep)
+	assert.Equal(t, &two, actual.AddonZipsToKeep, "the others are as they were")
+}
+
+// the catalogues are listed with the one in use ticked, and no key is used twice.
+func TestMenu(t *testing.T) {
+	app := test_app_with_settings(t, NewSettings())
+	menus := map[string][]core.MenuItem{}
+	keys := []string{}
+	for _, menu := range Provider(app).Menu() {
+		menus[menu.Name] = menu.MenuItemList
+		for _, item := range menu.MenuItemList {
+			if item.Key != "" {
+				keys = append(keys, item.Key)
+			}
+		}
+	}
+	assert.Equal(t, []string{"F5"}, keys)
+	ticked := func() (names []string) {
+		for _, item := range menus["Catalogue"] {
+			if item.Ticked != nil && item.Ticked(app) {
+				names = append(names, item.Name)
+			}
+		}
+		return names
+	}
+	assert.Len(t, menus["Catalogue"], len(DEFAULT_CATALOGUE_LOC_LIST)+2)
+	assert.Equal(t, []string{CAT_SHORT.Label}, ticked())
+	change_preferences(app, func(prefs *Preferences) { prefs.SelectedCatalogue = CAT_GITHUB.Name })
+	assert.Equal(t, []string{CAT_GITHUB.Label}, ticked())
 }
 
 // with no available addons dir, the menu items that install are disabled.
 func TestMenuServices__no_addons_dir(t *testing.T) {
 	app := test_app_with_settings(t, NewSettings())
-	for _, id := range []string{SERVICE_ID_INSTALL_FROM_FILE, SERVICE_ID_IMPORT_ADDON, SERVICE_ID_UPDATE_ALL} {
+	id_list := []string{
+		SERVICE_ID_INSTALL_FROM_FILE, SERVICE_ID_IMPORT_ADDON, SERVICE_ID_UPDATE_ALL,
+		SERVICE_ID_CLEAR_ADDON_ZIPS, SERVICE_ID_BROWSE_SELECTED_DIR, SERVICE_ID_REMOVE_SELECTED_DIR,
+	}
+	for _, id := range id_list {
 		assert.False(t, find_provider_service(t, id).IsApplicable(app, nil), id)
 	}
 	assert.True(t, find_provider_service(t, SERVICE_ID_NEW_ADDONS_DIR).IsApplicable(app, nil))
+	assert.True(t, find_provider_service(t, SERVICE_ID_CLEAR_ALL).IsApplicable(app, nil))
+}
+
+// "Update all" applies only while there is something to update.
+func TestUpdateAllService__applicable(t *testing.T) {
+	app, _, _ := batch_app(t, batch_addon{Label: "Alpha", Repo: "a/a"})
+	service := find_provider_service(t, SERVICE_ID_UPDATE_ALL)
+	assert.True(t, service.IsApplicable(app, nil))
+	assert.NoError(t, UpdateAll(app))
+	assert.False(t, service.IsApplicable(app, nil))
+}
+
+// what is declared for tabs exists.
+func TestTabs(t *testing.T) {
+	for _, parts := range (&StrongboxProvider{}).Tabs() {
+		assert.Contains(t, []string{TAB_LABEL_INSTALLED, TAB_LABEL_SEARCH}, parts.Tab)
+		for _, id := range parts.ServiceIDs {
+			find_provider_service(t, id)
+		}
+	}
+}
+
+// the addons dir in use is marked, and no other.
+func TestSelectAddonsDir__current(t *testing.T) {
+	first, second := test_dir(t, "First"), test_dir(t, "Second")
+	settings := NewSettings()
+	settings.AddonsDirList = []AddonsDir{MakeAddonsDir(first), MakeAddonsDir(second)}
+	settings.Preferences.SelectedAddonsDir = first
+	app := test_app_with_settings(t, settings)
+	current := func() []string {
+		out := []string{}
+		for _, r := range app.FilterResultListByNS(NS_ADDONS_DIR) {
+			if r.Tags.Contains(core.TAG_CURRENT) {
+				out = append(out, r.ID)
+			}
+		}
+		return out
+	}
+	assert.Equal(t, []string{first}, current())
+	assert.NoError(t, SelectAddonsDir(app, second))
+	assert.Equal(t, []string{second}, current())
 }
 
 // an installed addon with no catalogue entry cannot be starred, and says why.

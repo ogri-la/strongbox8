@@ -363,7 +363,7 @@ func FormatTimeHumanOffset(t time.Time) (string, error) {
 	}
 
 	totalWeeks := totalDays / 7
-	if totalWeeks < 4 {
+	if totalDays < 30 { // the first month, so that no days are "0 months"
 		return _formatTimeUnit(totalWeeks, "week", isFuture), nil
 	}
 

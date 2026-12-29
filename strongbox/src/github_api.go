@@ -212,7 +212,7 @@ func classify3(sul []SourceUpdate, release_json ReleaseJSON) []SourceUpdate {
 func classify_using_release_json(app *core.App, source Source, url string, sul []SourceUpdate) []SourceUpdate {
 	b, err := download_release_json(app, source, url)
 	if err != nil {
-		slog.Warn("failed to download release.json, classifying without it", "url", url, "error", err)
+		slog.Info("failed to download release.json, classifying without it", "url", url, "error", err)
 		return sul
 	}
 	release_json, err := ParseReleaseJSON(b)
@@ -251,12 +251,12 @@ func published_release_list(release_list []GithubRelease) []GithubRelease {
 
 // returns `release_list` without the assets strongbox would use whose download is not on
 // a GitHub host. assets strongbox never uses are kept and not checked.
-func allowed_github_assets(source_id string, release_list []GithubRelease) []GithubRelease {
+func allowed_github_assets(req ExpandRequest, release_list []GithubRelease) []GithubRelease {
 	out := []GithubRelease{}
 	for _, r := range release_list {
 		r.AssetList = slices.DeleteFunc(slices.Clone(r.AssetList), func(a GithubReleaseAsset) bool {
 			used := is_release_json(a) || (is_supported_zip(a.ContentType) && is_fully_uploaded(a.State))
-			return used && !downloads_allowed(SOURCE_GITHUB, source_id, a.Name, a.BrowserDownloadURL)
+			return used && !downloads_allowed(SOURCE_GITHUB, req, a.Name, a.BrowserDownloadURL)
 		})
 		out = append(out, r)
 	}
@@ -330,6 +330,7 @@ func github_headers() map[string]string {
 func RegisterGithubToken(app *core.App, getenv func(string) string) {
 	if token := strings.TrimSpace(getenv("GITHUB_TOKEN")); token != "" {
 		app.SetCredential(GITHUB_API_HOST, "Authorization", "Bearer "+token)
+		app.State().SetKeyAnyVal(KV_GITHUB_TOKEN_SET, true)
 	}
 }
 
@@ -353,6 +354,10 @@ func (g *GithubAPI) ParseURL(raw_url string) (string, bool) {
 	return github_source_id_from_url(raw_url)
 }
 
+func (g *GithubAPI) WebURL(source_id string) string {
+	return "https://github.com/" + source_id
+}
+
 // returns the updates available from the GitHub repository in `req`.
 // GitHub releases carry their own game tracks, see `process_github_release_list`.
 func (g *GithubAPI) ExpandSummary(app *core.App, req ExpandRequest) ([]SourceUpdate, error) {
@@ -363,7 +368,7 @@ func (g *GithubAPI) ExpandSummary(app *core.App, req ExpandRequest) ([]SourceUpd
 	if err != nil {
 		return []SourceUpdate{}, err
 	}
-	return keep_allowed_downloads(SOURCE_GITHUB, req.SourceID, process_github_release_list(app, allowed_github_assets(req.SourceID, release_list), req.KnownGameTracks)), nil
+	return keep_allowed_downloads(SOURCE_GITHUB, req, process_github_release_list(app, allowed_github_assets(req, release_list), req.KnownGameTracks)), nil
 }
 
 // returns the newest published release with at least one asset, or `false`.
@@ -450,7 +455,7 @@ func (g *GithubAPI) FindAddon(app *core.App, source_id string) (CatalogueAddon, 
 	if err != nil {
 		return CatalogueAddon{}, err
 	}
-	release_list = allowed_github_assets(source_id, release_list)
+	release_list = allowed_github_assets(ExpandRequest{SourceID: source_id}, release_list)
 	latest, ok := find_latest_github_release(release_list)
 	if !ok {
 		return CatalogueAddon{}, fmt.Errorf("%w: github repository %s has no published release with files to install", ErrNotFound, source_id)
@@ -484,7 +489,7 @@ func (g *GithubAPI) FindAddon(app *core.App, source_id string) (CatalogueAddon, 
 	}
 
 	return checked_catalogue_addon(CatalogueAddon{
-		URL:             "https://github.com/" + canonical_id,
+		URL:             g.WebURL(canonical_id),
 		Name:            slugify(repo),
 		Label:           repo,
 		TagList:         []string{},

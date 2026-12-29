@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"bw/core"
 	"errors"
 	"fmt"
 	"slices"
@@ -24,6 +25,10 @@ type UIColumn struct {
 	MaxWidth int  // the widest a column becomes to show its values. 0 is no limit
 	MinWidth int  // the narrowest a stretch column becomes when the table narrows
 	Stretch  bool // the column takes a share of the blank space
+
+	ServiceIDs []string                 // clicking a cell calls the first of these that applies to its row
+	FilterTab  string                   // clicking a cell lists its values, to filter this tab by one. it has a filter for a column with the same title
+	TooltipFn  func(core.Result) string // the text shown when the pointer rests on a cell. nil or "" is none
 }
 
 // returns the title of each column in `column_list`, in order.

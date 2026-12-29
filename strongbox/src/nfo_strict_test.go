@@ -156,6 +156,7 @@ func Test_LoadAllInstalledAddons__legacy_host_ignored(t *testing.T) {
 		var err error
 		actual, err = LoadAllInstalledAddons(ad)
 		assert.NoError(t, err)
+		addons_dir_results(ad)
 	})
 	bequiet := addon_by_label(t, actual, "BeQuiet")
 	assert.True(t, bequiet.IsIgnored)
@@ -222,6 +223,7 @@ func Test_LoadAllInstalledAddons__invalid_nfo_ignored(t *testing.T) {
 		var err error
 		actual, err = LoadAllInstalledAddons(ad)
 		assert.NoError(t, err)
+		addons_dir_results(ad)
 	})
 	assert.Contains(t, log, "level=WARN")
 	assert.Contains(t, log, filepath.Join(ad.Path, "EveryAddon", NFO_FILENAME))
@@ -244,10 +246,11 @@ func Test_LoadAllInstalledAddons__invalid_dir_name(t *testing.T) {
 		var err error
 		actual, err = LoadAllInstalledAddons(ad)
 		assert.NoError(t, err)
+		addons_dir_results(ad)
 	})
 	assert.Equal(t, []string{"EveryOtherAddon"}, addon_labels(actual))
 	assert.Contains(t, log, "level=WARN")
-	assert.Contains(t, log, ad.Path)
+	assert.Contains(t, log, core.About(ad.Path).String())
 	assert.DirExists(t, filepath.Join(ad.Path, given))
 }
 
@@ -259,13 +262,15 @@ func Test_install__over_invalid_nfo_refused(t *testing.T) {
 	gen_addon_with_nfo(t, MakeAddonsDir(path), "EveryAddon", given)
 
 	err := InstallAddonFromZip(app, zip_of(t, test_addon_spec{DirList: []string{"EveryAddon"}}))
-	assert.ErrorContains(t, err, NFO_FILENAME)
+	assert.ErrorIs(t, err, ErrMetadataDamaged)
+	assert.ErrorContains(t, err, "Fix metadata")
+	assert.ErrorContains(t, err, "EveryAddon")
 	actual, _ := os.ReadFile(filepath.Join(path, "EveryAddon", NFO_FILENAME))
 	assert.Equal(t, string(given), string(actual))
 }
 
-// stopping ignoring an addon whose nfo file is invalid fails, naming the file, and leaves
-// the file unchanged.
+// stopping ignoring an addon whose nfo file is invalid fails, saying how to repair it, and
+// leaves the file unchanged.
 func Test_StopIgnoringAddons__invalid_nfo_refused(t *testing.T) {
 	given := []byte(`{}`)
 	app, path, _ := app_with_installed(t, nil)
@@ -273,7 +278,9 @@ func Test_StopIgnoringAddons__invalid_nfo_refused(t *testing.T) {
 	assert.NoError(t, ReloadAddonsDir(app, MakeAddonsDir(path)))
 
 	err := StopIgnoringAddons(app, []*core.Result{addon_result_by_label(t, app, "EveryAddon")})
-	assert.ErrorContains(t, err, NFO_FILENAME)
+	assert.ErrorIs(t, err, ErrMetadataDamaged)
+	assert.ErrorContains(t, err, "Fix metadata")
+	assert.ErrorContains(t, err, "EveryAddon")
 	actual, _ := os.ReadFile(filepath.Join(path, "EveryAddon", NFO_FILENAME))
 	assert.Equal(t, string(given), string(actual))
 }

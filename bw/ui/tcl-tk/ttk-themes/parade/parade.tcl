@@ -33,7 +33,7 @@ namespace eval ttk::theme::parade {
         -darkest        "#999999"
         -selectbg       "#0078d4"
         -selectfg       "#ffffff"
-        -disabledfg     "#999999"
+        -disabledfg     "#8a8a8a"
         -entryfocus     "#0078d4"
         -tabbg          "#f0f0f0"
         -tabborder      "#d0d0d0"
@@ -324,74 +324,8 @@ namespace eval ttk::theme::parade {
 
     }
 
-    # Configure non-TTK widgets via option database
-    # These are applied when widgets are created
-
-    ## Tablelist customizations
-    option add *Tablelist.background #ffffff userDefault
-    option add *Tablelist.foreground #222222 userDefault
-    option add *Tablelist.stripebackground #efefef userDefault
-    option add *Tablelist.selectbackground lightsteelblue userDefault
-    option add *Tablelist.labelbackground #eee userDefault
-    option add *Tablelist.labelforeground #222 userDefault
-    option add *Tablelist.labelfont {TkDefaultFont 11 bold} userDefault
-    option add *Tablelist.labelheight 1 userDefault
-    option add *Tablelist.labelpady 5 userDefault
-    option add *Tablelist.labelborderwidth 1 userDefault
-    option add *Tablelist.font {TkDefaultFont 11} userDefault
-    option add *Tablelist.spacing 5 userDefault
-    option add *Tablelist.borderwidth 0 userDefault
-    option add *Tablelist.showseparators 1 userDefault
-    option add *Tablelist.showhorizseparator 0 userDefault
-    option add *Tablelist.fullseparators 1 userDefault
-
-    ## Menu customizations
-    option add *Menu.background #ddd userDefault
-    option add *Menu.foreground #222 userDefault
-    option add *Menu.borderwidth 1 userDefault
-    option add *Menu.relief raised userDefault
-    option add *Menu.font {TkDefaultFont 11} userDefault
-    option add *Menu.activeBackground #0078d4 userDefault
-    option add *Menu.activeForeground #ffffff userDefault
-    option add *Menu.activeBorderWidth 4 userDefault
-
-    # Apply Tablelist styling after widgets are created (option database is unreliable for Tablelist)
-    proc apply_tablelist_styling {} {
-        set all_widgets [list "."]
-        set checked {}
-        while {[llength $all_widgets] > 0} {
-            set widget [lindex $all_widgets 0]
-            set all_widgets [lrange $all_widgets 1 end]
-            if {[lsearch $checked $widget] != -1} continue
-            lappend checked $widget
-            if {[winfo exists $widget]} {
-                if {[winfo class $widget] eq "Tablelist"} {
-                    catch {
-                        $widget configure \
-                            -background #ffffff \
-                            -foreground #222222 \
-                            -stripebackground #efefef \
-                            -selectbackground lightsteelblue \
-                            -labelbackground #eee \
-                            -labelforeground #222 \
-                            -labelfont {TkDefaultFont 11 bold} \
-                            -labelheight 1 \
-                            -labelpady 5 \
-                            -labelborderwidth 1 \
-                            -font {TkDefaultFont 11} \
-                            -spacing 5 \
-                            -borderwidth 0 \
-                            -showseparators 1 \
-                            -showhorizseparator 0 \
-                            -fullseparators 1
-                    }
-                }
-                if {[catch {set children [winfo children $widget]} err] == 0} {
-                    set all_widgets [concat $all_widgets $children]
-                }
-            }
-        }
-
+    # applies the changes saved by the theme editor. colours outside of Tk's own themes are in `theme.go`.
+    proc apply_overrides {} {
         # source customisations if present
         variable theme_dir
         set overrides_file [file join $theme_dir "parade-overrides.tcl"]

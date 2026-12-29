@@ -27,13 +27,11 @@ func RemoveAddon(app *core.App, r *core.Result) error {
 		defer unlock()
 		return remove_addon(a, *a.AddonsDir)
 	}()
-	if rerr := ReloadAddonsDir(app, *a.AddonsDir); rerr != nil {
-		slog.Warn("failed to reload addons dir after removing addon", "error", rerr)
-	}
+	reload_after_change(app, a)
 	if err != nil {
 		return fmt.Errorf("failed to remove %s: %w", a.Label, err)
 	}
-	slog.Info("removed addon", "addon", a.Label)
+	slog.Info("removed addon", core.About(r.ID), "addon", a.Label)
 	return nil
 }
 
@@ -43,7 +41,7 @@ func RemoveAddons(app *core.App, result_list []*core.Result) error {
 	err_list := []error{}
 	for _, r := range result_list {
 		if err := RemoveAddon(app, r); err != nil {
-			slog.Warn("addon not removed", "error", err)
+			slog.Warn("addon not removed", core.About(r.ID), "error", err)
 			err_list = append(err_list, err)
 		}
 	}

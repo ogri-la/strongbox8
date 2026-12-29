@@ -346,7 +346,7 @@ func Test_install_zip__primary_and_suspicious(t *testing.T) {
 	report, _ := inspect_zipfile(zip_of(t, test_addon_spec{DirList: []string{"Auc-Advanced", "Auc-Stat-Histogram", "BeanCounter"}}))
 	plan, err := plan_install(installed, catalogue_target(ad, test_addon_spec{DirList: []string{"Auc-Advanced"}}), report, InstallOpts{})
 	assert.NoError(t, err)
-	assert.Contains(t, plan.Messages, "Auc-Advanced will also install these addons: BeanCounter")
+	assert.Contains(t, plan.Messages, warn_issue("Auc-Advanced also installs these addons: BeanCounter"))
 }
 
 // clj: `addon_test.clj/zips-to-prune`, `core_test.clj/install-addon-guard--remove-multiple-zips`

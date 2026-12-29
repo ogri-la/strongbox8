@@ -19,6 +19,7 @@ import (
 // what a host needs to know to list an addon's updates.
 type ExpandRequest struct {
 	SourceID string
+	ItemID   string // the result messages are about. empty when the addon is not one yet
 
 	// the game tracks the addon is known to support, from the catalogue or from the nfo
 	// data written when it was installed. a host that reports no game tracks of its own,
@@ -31,6 +32,9 @@ type AddonSource interface {
 	// returns the source ID named by the URL `raw_url` on this host, and `true`, or
 	// `false` when the URL does not name an addon on this host.
 	ParseURL(raw_url string) (string, bool)
+
+	// returns the URL of the web page of the addon `source_id`, the opposite of `ParseURL`.
+	WebURL(source_id string) string
 
 	// returns the addon `source_id` described as a catalogue entry.
 	// returns an error when it cannot be found or has nothing to install.
@@ -94,11 +98,11 @@ func download_url_allowed(source Source, raw_url string) error {
 }
 
 // returns `true` when every URL in `url_list` that is not empty is on a host of `source`.
-// a URL that is not is logged at WARN with the addon's `source_id`, the asset `name` and
+// a URL that is not is logged at WARN about the addon in `req`, with the asset `name` and
 // the URL's host: the host's response points somewhere strongbox does not go.
 // used before assets are classified, so an asset that will not be downloaded cannot change
 // how the others are classified.
-func downloads_allowed(source Source, source_id string, name string, url_list ...string) bool {
+func downloads_allowed(source Source, req ExpandRequest, name string, url_list ...string) bool {
 	for _, raw_url := range url_list {
 		if raw_url == "" {
 			continue
@@ -108,8 +112,8 @@ func downloads_allowed(source Source, source_id string, name string, url_list ..
 			if u, parse_err := url.Parse(raw_url); parse_err == nil {
 				host = u.Hostname()
 			}
-			slog.Warn("excluding asset, its download is not on a host of its source",
-				"source", source, "source-id", source_id, "asset", name, "host", host, "error", err)
+			slog.Warn("excluding asset, its download is not on a host of its source", core.About(req.ItemID),
+				"source", source, "source-id", req.SourceID, "asset", name, "host", host, "error", err)
 			return false
 		}
 	}
@@ -117,9 +121,9 @@ func downloads_allowed(source Source, source_id string, name string, url_list ..
 }
 
 // returns the updates in `sul` whose download URL belongs to `source`.
-// each excluded update is logged at WARN with the addon's `source_id` and the URL's host:
+// each excluded update is logged at WARN about the addon in `req`, with the URL's host:
 // the host's response points somewhere strongbox does not go.
-func keep_allowed_downloads(source Source, source_id string, sul []SourceUpdate) []SourceUpdate {
+func keep_allowed_downloads(source Source, req ExpandRequest, sul []SourceUpdate) []SourceUpdate {
 	kept := []SourceUpdate{}
 	for _, su := range sul {
 		if err := download_url_allowed(source, su.DownloadURL); err != nil {
@@ -127,8 +131,8 @@ func keep_allowed_downloads(source Source, source_id string, sul []SourceUpdate)
 			if u, parse_err := url.Parse(su.DownloadURL); parse_err == nil {
 				host = u.Hostname()
 			}
-			slog.Warn("excluding update, its download is not on a host of its source",
-				"source", source, "source-id", source_id, "asset", su.AssetName, "host", host, "error", err)
+			slog.Warn("excluding update, its download is not on a host of its source", core.About(req.ItemID),
+				"source", source, "source-id", req.SourceID, "asset", su.AssetName, "host", host, "error", err)
 			continue
 		}
 		kept = append(kept, su)
@@ -204,12 +208,16 @@ func known_game_tracks(a Addon) mapset.Set[GameTrackID] {
 
 // returns the request to list the updates for `a`.
 func expand_request(a Addon) ExpandRequest {
-	return ExpandRequest{SourceID: a.SourceID, KnownGameTracks: known_game_tracks(a)}
+	req := ExpandRequest{SourceID: a.SourceID, KnownGameTracks: known_game_tracks(a)}
+	if a.AddonsDir != nil {
+		req.ItemID = addon_result_id(a.AddonsDir.Path, a)
+	}
+	return req
 }
 
 // returns the request to list the updates for the catalogue entry `ca`.
 func expand_request_for(ca CatalogueAddon) ExpandRequest {
-	return ExpandRequest{SourceID: string(ca.SourceID), KnownGameTracks: mapset.NewSet(ca.GameTrackIDList...)}
+	return ExpandRequest{SourceID: string(ca.SourceID), ItemID: catalogue_addon_id(ca), KnownGameTracks: mapset.NewSet(ca.GameTrackIDList...)}
 }
 
 // --- http

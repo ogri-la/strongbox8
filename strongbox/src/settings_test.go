@@ -2,6 +2,7 @@ package strongbox
 
 import (
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -71,21 +72,21 @@ func Test_parse_settings__fixtures(t *testing.T) {
 			s.AddonsDirList = []AddonsDir{{Path: bar, GameTrackID: GAMETRACK_RETAIL, Strict: false}, {Path: foo, GameTrackID: GAMETRACK_CLASSIC, Strict: true}}
 			s.Preferences.SelectedAddonsDir = foo
 			s.Preferences.SelectedCatalogue = "full"
-			s.Preferences.SelectedGUITheme = GUI_THEME_DARK_GREEN
+			s.Preferences.SelectedGUITheme = GUI_THEME_DARK
 			s.Preferences.AddonZipsToKeep = new(3)
 		})},
 		{test_fixture_user_config_4_1_0, SETTINGS_FORMAT_V7, expected_settings(func(s *Settings) {
 			s.AddonsDirList = []AddonsDir{{Path: bar, GameTrackID: GAMETRACK_CLASSIC_TBC, Strict: true}, {Path: foo, GameTrackID: GAMETRACK_RETAIL, Strict: false}}
 			s.Preferences.SelectedAddonsDir = foo
 			s.Preferences.SelectedCatalogue = "full"
-			s.Preferences.SelectedGUITheme = GUI_THEME_DARK_GREEN
+			s.Preferences.SelectedGUITheme = GUI_THEME_DARK
 			s.Preferences.AddonZipsToKeep = new(3)
 		})},
 		{test_fixture_user_config_4_7_0, SETTINGS_FORMAT_V7, expected_settings(func(s *Settings) {
 			s.AddonsDirList = []AddonsDir{{Path: bar, GameTrackID: GAMETRACK_CLASSIC_TBC, Strict: true}, {Path: foo, GameTrackID: GAMETRACK_RETAIL, Strict: false}}
 			s.Preferences.SelectedAddonsDir = foo
 			s.Preferences.SelectedCatalogue = "full"
-			s.Preferences.SelectedGUITheme = GUI_THEME_DARK_GREEN
+			s.Preferences.SelectedGUITheme = GUI_THEME_DARK
 			s.Preferences.AddonZipsToKeep = new(3)
 			s.Preferences.SelectedColumns = []string{"source", "name", "description", "available-version", "uber-button"}
 		})},
@@ -93,7 +94,7 @@ func Test_parse_settings__fixtures(t *testing.T) {
 			s.AddonsDirList = []AddonsDir{{Path: bar, GameTrackID: GAMETRACK_CLASSIC_TBC, Strict: true}, {Path: foo, GameTrackID: GAMETRACK_RETAIL, Strict: false}}
 			s.Preferences.SelectedAddonsDir = foo
 			s.Preferences.SelectedCatalogue = "full"
-			s.Preferences.SelectedGUITheme = GUI_THEME_DARK_GREEN
+			s.Preferences.SelectedGUITheme = GUI_THEME_DARK
 			s.Preferences.AddonZipsToKeep = new(3)
 			s.Preferences.SelectedColumns = []string{"source", "name", "description", "available-version", "uber-button"}
 		})},
@@ -101,14 +102,14 @@ func Test_parse_settings__fixtures(t *testing.T) {
 			s.AddonsDirList = []AddonsDir{{Path: bar, GameTrackID: GAMETRACK_CLASSIC_TBC, Strict: true}, {Path: foo, GameTrackID: GAMETRACK_RETAIL, Strict: false}}
 			s.Preferences.SelectedAddonsDir = foo
 			s.Preferences.SelectedCatalogue = "full"
-			s.Preferences.SelectedGUITheme = GUI_THEME_DARK_GREEN
+			s.Preferences.SelectedGUITheme = GUI_THEME_DARK
 			s.Preferences.AddonZipsToKeep = new(3)
 		})},
 		{test_fixture_user_config_6_0_0, SETTINGS_FORMAT_V7, expected_settings(func(s *Settings) {
 			s.AddonsDirList = []AddonsDir{{Path: bar, GameTrackID: GAMETRACK_CLASSIC_TBC, Strict: true}, {Path: foo, GameTrackID: GAMETRACK_RETAIL, Strict: false}}
 			s.Preferences.SelectedAddonsDir = foo
 			s.Preferences.SelectedCatalogue = "full"
-			s.Preferences.SelectedGUITheme = GUI_THEME_DARK_GREEN
+			s.Preferences.SelectedGUITheme = GUI_THEME_DARK
 			s.Preferences.AddonZipsToKeep = new(3)
 			s.Preferences.KeepUserCatalogueUpdated = true
 		})},
@@ -116,7 +117,7 @@ func Test_parse_settings__fixtures(t *testing.T) {
 			s.AddonsDirList = []AddonsDir{{Path: bar, GameTrackID: GAMETRACK_CLASSIC_TBC, Strict: true}, {Path: foo, GameTrackID: GAMETRACK_RETAIL, Strict: false}}
 			s.Preferences.SelectedAddonsDir = foo
 			s.Preferences.SelectedCatalogue = "full"
-			s.Preferences.SelectedGUITheme = GUI_THEME_DARK_GREEN
+			s.Preferences.SelectedGUITheme = GUI_THEME_DARK
 			s.Preferences.AddonZipsToKeep = new(3)
 			s.Preferences.KeepUserCatalogueUpdated = true
 			s.Preferences.CheckForUpdate = false
@@ -125,7 +126,7 @@ func Test_parse_settings__fixtures(t *testing.T) {
 			s.AddonsDirList = []AddonsDir{{Path: bar, GameTrackID: GAMETRACK_RETAIL, Strict: true}, {Path: foo, GameTrackID: GAMETRACK_CLASSIC_TBC, Strict: true}}
 			s.Preferences.SelectedAddonsDir = bar
 			s.Preferences.SelectedCatalogue = "full"
-			s.Preferences.SelectedGUITheme = GUI_THEME_DARK_ORANGE
+			s.Preferences.SelectedGUITheme = GUI_THEME_DARK
 			s.Preferences.AddonZipsToKeep = new(3)
 			s.Preferences.KeepUserCatalogueUpdated = true
 			s.Preferences.CheckForUpdate = false
@@ -559,4 +560,132 @@ func Test_SaveSettings__read_only(t *testing.T) {
 	SaveSettings(app)
 	actual, _ := os.ReadFile(cfg_file)
 	assert.Equal(t, given, actual)
+}
+
+func Test_parse_settings__sort_columns(t *testing.T) {
+	const v8 = `{"spec": {"version": 1}, "preferences": {%s}}`
+	cases := []struct {
+		label    string
+		given    string
+		expected []SortPreference
+		warning  bool
+	}{
+		{"absent", ``, []SortPreference{}, false},
+		{"two", `"ui-sort-columns": [{"column": "uber-button"}, {"column": "name", "descending": true}]`, []SortPreference{{Column: "uber-button"}, {Column: "name", Descending: true}}, false},
+		{"one unknown", `"ui-sort-columns": [{"column": "bogus"}, {"column": "name"}]`, []SortPreference{{Column: "name"}}, true},
+		{"wrong type", `"ui-sort-columns": ["name"]`, []SortPreference{}, true},
+	}
+	for _, c := range cases {
+		actual := must_parse_settings(t, fmt.Sprintf(v8, c.given))
+		assert.Equal(t, c.expected, actual.Settings.Preferences.SortColumns, c.label)
+		assert.Equal(t, c.warning, has_warning(actual.Issues), c.label)
+	}
+}
+
+// strongbox 7's first default columns are replaced when they are imported, and kept when they are
+// chosen in strongbox 8. strongbox 7 shows columns in one order, whatever order it lists them in.
+func Test_parse_settings__selected_columns(t *testing.T) {
+	list := func(name_list []string) string { b, _ := json.Marshal(name_list); return string(b) }
+	v7 := func(columns string) []string {
+		return must_parse_settings(t, `{"addon-dir-list": [], "preferences": {"ui-selected-columns": `+columns+`}}`).Settings.Preferences.SelectedColumns
+	}
+	v8 := func(columns string) []string {
+		return must_parse_settings(t, `{"spec": {"version": 1}, "preferences": {"ui-selected-columns": `+columns+`}}`).Settings.Preferences.SelectedColumns
+	}
+	assert.Equal(t, COL_LIST_DEFAULT, v7(list(COL_LIST_DEFAULT_V1)))
+	assert.Equal(t, COL_LIST_DEFAULT_V1, v8(list(COL_LIST_DEFAULT_V1)))
+
+	given := `["uber-button", "name", "starred"]`
+	assert.Equal(t, []string{"starred", "name", "uber-button"}, v7(given))
+	assert.Equal(t, []string{"uber-button", "name", "starred"}, v8(given))
+}
+
+func Test_SetInstalledColumns(t *testing.T) {
+	app := test_app_with_settings(t, NewSettings())
+	SetInstalledColumns(app, []string{"status", "size", "bogus", "name"}, []SortPreference{{Column: "tags", Descending: true}, {Column: "bogus"}})
+	prefs := FindSettings(app).Preferences
+	assert.Equal(t, []string{"uber-button", "dirsize", "name"}, prefs.SelectedColumns)
+	assert.Equal(t, []SortPreference{{Column: "tag-list", Descending: true}}, prefs.SortColumns)
+
+	b, err := os.ReadFile(get_paths(app)["strongbox.paths.cfg-file"])
+	assert.NoError(t, err)
+	saved := must_parse_settings(t, string(b)).Settings.Preferences
+	assert.Equal(t, prefs.SelectedColumns, saved.SelectedColumns)
+	assert.Equal(t, prefs.SortColumns, saved.SortColumns)
+}
+
+func Test_parse_settings__search_columns(t *testing.T) {
+	parse := func(preferences string) (Preferences, bool) {
+		parsed := must_parse_settings(t, `{"spec": {"version": 1}, "preferences": {`+preferences+`}}`)
+		return parsed.Settings.Preferences, has_warning(parsed.Issues)
+	}
+	prefs, warned := parse(``)
+	assert.Equal(t, SEARCH_COL_LIST, prefs.SearchColumns)
+	assert.Equal(t, []SortPreference{}, prefs.SearchSortColumns)
+	assert.False(t, warned)
+
+	prefs, warned = parse(`"ui-search-columns": ["install", "bogus", "name"], "ui-search-sort-columns": [{"column": "downloads", "descending": true}]`)
+	assert.Equal(t, []string{"install", "name"}, prefs.SearchColumns)
+	assert.Equal(t, []SortPreference{{Column: "downloads", Descending: true}}, prefs.SearchSortColumns)
+	assert.False(t, warned)
+
+	prefs, warned = parse(`"ui-search-columns": "name", "ui-search-sort-columns": [{"column": "size"}]`)
+	assert.Equal(t, SEARCH_COL_LIST, prefs.SearchColumns)
+	assert.Equal(t, []SortPreference{}, prefs.SearchSortColumns)
+	assert.True(t, warned)
+
+	prefs, _ = parse(`"ui-search-columns": ["bogus"]`)
+	assert.Equal(t, SEARCH_COL_LIST, prefs.SearchColumns, "a tab with no columns has no heading to bring one back from")
+}
+
+func Test_SetSearchColumns(t *testing.T) {
+	app := test_app_with_settings(t, NewSettings())
+	SetSearchColumns(app, []string{"install", "bogus", "name"}, []SortPreference{{Column: "bogus"}, {Column: "downloads", Descending: true}})
+	saved := saved_settings(t, app).Preferences
+	assert.Equal(t, []string{"install", "name"}, saved.SearchColumns)
+	assert.Equal(t, []SortPreference{{Column: "downloads", Descending: true}}, saved.SearchSortColumns)
+	assert.Equal(t, COL_LIST_DEFAULT, saved.SelectedColumns, "the installed tab's are as they were")
+}
+
+func Test_parse_settings__theme(t *testing.T) {
+	cases := []struct {
+		given    string
+		expected GUITheme
+		warning  bool
+	}{
+		{"light", GUI_THEME_LIGHT, false},
+		{"dark", GUI_THEME_DARK, false},
+		{"dark-green", GUI_THEME_DARK, false},
+		{"dark-orange", GUI_THEME_DARK, false},
+		{"purple", GUI_THEME_LIGHT, true},
+		{"", GUI_THEME_LIGHT, false},
+	}
+	for _, c := range cases {
+		for version, given := range map[string]string{
+			"strongbox 7": fmt.Sprintf(`{"addon-dir-list": [], "gui-theme": %q}`, c.given),
+			"strongbox 8": fmt.Sprintf(`{"spec": {"version": 1}, "preferences": {"selected-gui-theme": %q}}`, c.given),
+		} {
+			actual := must_parse_settings(t, given)
+			assert.Equal(t, c.expected, actual.Settings.Preferences.SelectedGUITheme, "%s: %q", version, c.given)
+			assert.Equal(t, c.warning, has_warning(actual.Issues), "%s: %q", version, c.given)
+		}
+	}
+}
+
+func Test_SavedTheme(t *testing.T) {
+	write := func(contents string) string {
+		path := filepath.Join(t.TempDir(), "config.json")
+		assert.NoError(t, os.WriteFile(path, []byte(contents), 0o600))
+		return path
+	}
+	missing := filepath.Join(t.TempDir(), "missing.json")
+	light := write(`{"spec": {"version": 1}, "preferences": {"selected-gui-theme": "light"}}`)
+	dark := write(`{"spec": {"version": 1}, "preferences": {"selected-gui-theme": "dark"}}`)
+	v7_dark := write(`{"gui-theme": "dark-orange"}`)
+	broken := write(`{broken`)
+	assert.Equal(t, GUI_THEME_LIGHT, SavedTheme(missing, missing))
+	assert.Equal(t, GUI_THEME_DARK, SavedTheme(missing, v7_dark))
+	assert.Equal(t, GUI_THEME_LIGHT, SavedTheme(light, v7_dark), "strongbox 8's own comes first")
+	assert.Equal(t, GUI_THEME_DARK, SavedTheme(dark, missing))
+	assert.Equal(t, GUI_THEME_LIGHT, SavedTheme(broken, v7_dark))
 }

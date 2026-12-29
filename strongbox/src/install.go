@@ -3,6 +3,7 @@ package strongbox
 import (
 	"bw/core"
 	"bw/http_utils"
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -32,7 +33,7 @@ type InstallPlan struct {
 	Uninstall []Addon            // the previous version and any addons the zip completely replaces
 	NFOWrites map[string]NFOFile // top-level directory => its nfo data once installed
 	Primary   string             // the top-level directory that is the addon's main one, or ""
-	Messages  []string           // things the user should be told
+	Messages  []Issue            // things the user should be told
 }
 
 // --- addons dir locks
@@ -120,7 +121,7 @@ func plan_install(installed []Addon, target Addon, report ZipReport, opts Instal
 		if overlaps {
 			for _, ia := range a.InstalledAddonGroup {
 				if ia.NFOInvalid != "" && top.Contains(ia.DirName) {
-					return InstallPlan{}, fmt.Errorf("refusing to install addon that will overwrite an addon whose nfo file is invalid: %s", ia.NFOInvalid)
+					return InstallPlan{}, fmt.Errorf("refusing to install addon that will overwrite %s: %w", a.Label, ErrMetadataDamaged)
 				}
 			}
 		}
@@ -175,16 +176,16 @@ func plan_install(installed []Addon, target Addon, report ZipReport, opts Instal
 		base.IgnoreFlag = nil
 		f, msg := nfo_file_add(base, nfo, dir)
 		if _, err := marshal_nfo_file(f); err != nil {
-			return InstallPlan{}, fmt.Errorf("nfo data for %s is invalid: %w", dir, err)
+			return InstallPlan{}, fmt.Errorf("cannot make metadata for %s: %w", dir, err)
 		}
 		if msg != "" {
-			plan.Messages = append(plan.Messages, msg)
+			plan.Messages = append(plan.Messages, info_issue("%s", msg))
 		}
 		plan.NFOWrites[dir] = f
 	}
 
 	if extra := inconsistently_prefixed(top); len(extra) > 0 {
-		plan.Messages = append(plan.Messages, fmt.Sprintf("%s will also install these addons: %s", target.Label, strings.Join(extra, ", ")))
+		plan.Messages = append(plan.Messages, warn_issue("%s also installs these addons: %s", target.Label, strings.Join(extra, ", ")))
 	}
 
 	return plan, nil
@@ -192,9 +193,9 @@ func plan_install(installed []Addon, target Addon, report ZipReport, opts Instal
 
 // --- executing
 
-// carries out `plan`, installing `zipfile` into `addons_dir`, stopping at the first
+// carries out `plan`, made for `target`, installing `zipfile` into `addons_dir`, stopping at the first
 // failure: nothing is written to nfo data after a failed extraction.
-func execute_install(addons_dir AddonsDir, plan InstallPlan, zipfile PathToFile) error {
+func execute_install(addons_dir AddonsDir, target Addon, plan InstallPlan, zipfile PathToFile) error {
 	for _, a := range plan.Uninstall {
 		if err := remove_addon(a, addons_dir); err != nil {
 			return fmt.Errorf("failed to remove %s before installing: %w", a.Label, err)
@@ -213,8 +214,8 @@ func execute_install(addons_dir AddonsDir, plan InstallPlan, zipfile PathToFile)
 			return err
 		}
 	}
-	for _, msg := range plan.Messages {
-		slog.Info(msg)
+	for _, issue := range plan.Messages {
+		slog.Log(context.Background(), issue.Level, issue.Message, core.About(addon_result_id(addons_dir.Path, target)))
 	}
 	return nil
 }
@@ -303,7 +304,7 @@ func install_zip(addons_dir AddonsDir, target Addon, zipfile PathToFile, opts In
 	if blocked := blocked_paths(addons_dir.Path, report, removed_dirs(plan)); len(blocked) > 0 {
 		return fmt.Errorf("refusing to install: %s", first_three(blocked))
 	}
-	return execute_install(addons_dir, plan, zipfile)
+	return execute_install(addons_dir, target, plan, zipfile)
 }
 
 // --- downloads
@@ -317,12 +318,13 @@ func downloaded_addon_fname(name string, version string) string {
 // downloads the update chosen for `a` into `addons_dir`, returning where it was saved.
 // returns an error when `a` has no update or the download fails, including a download
 // larger than `MAX_ZIP_BYTES`.
-func download_addon_update(app *core.App, addons_dir AddonsDir, a Addon) (PathToFile, error) {
+// `on_progress` is told as the download arrives, unless it is nil.
+func download_addon_update(app *core.App, addons_dir AddonsDir, a Addon, on_progress http_utils.ProgressFn) (PathToFile, error) {
 	if a.SourceUpdate == nil {
 		return "", fmt.Errorf("%s has no update to download", a.Label)
 	}
 	output_path := filepath.Join(addons_dir.Path, downloaded_addon_fname(a.Name, a.SourceUpdate.Version))
-	err := app.DownloadFile(a.SourceUpdate.DownloadURL, output_path, MAX_ZIP_BYTES)
+	err := app.DownloadFile(a.SourceUpdate.DownloadURL, output_path, MAX_ZIP_BYTES, on_progress)
 	if errors.Is(err, http_utils.ErrTooLarge) {
 		return "", fmt.Errorf("%s is larger than the %s strongbox allows: %w", a.Label, http_utils.FormatSize(MAX_ZIP_BYTES), err)
 	}
@@ -347,23 +349,34 @@ func check_downloaded_zip(zipfile PathToFile) error {
 	return err
 }
 
-// downloads the update chosen for `target` and installs it into `addons_dir`, then
-// prunes downloaded zips. a download that is not a valid addon zip, or whose install is
-// refused, is deleted.
-func download_and_install(app *core.App, addons_dir AddonsDir, target Addon, opts InstallOpts) error {
-	zipfile, err := download_addon_update(app, addons_dir, target)
+// downloads the update chosen for `target` into `addons_dir`, returning where it was saved. a
+// download that is not a valid addon zip is deleted.
+func download_checked(app *core.App, addons_dir AddonsDir, target Addon, on_progress http_utils.ProgressFn) (PathToFile, error) {
+	zipfile, err := download_addon_update(app, addons_dir, target, on_progress)
 	if err != nil {
-		return err
+		return "", err
 	}
-	if err := check_downloaded_zip(zipfile); err != nil {
-		return err
-	}
+	return zipfile, check_downloaded_zip(zipfile)
+}
+
+// installs `zipfile`, downloaded for `target`, into `addons_dir`, then prunes downloaded zips.
+// a zip whose install is refused is deleted.
+func install_downloaded(app *core.App, addons_dir AddonsDir, target Addon, zipfile PathToFile, opts InstallOpts) error {
 	if err := install_zip(addons_dir, target, zipfile, opts); err != nil {
 		os.Remove(zipfile)
 		return err
 	}
 	prune_zip_files(addons_dir, target.Name, FindSettings(app).Preferences.AddonZipsToKeep)
 	return nil
+}
+
+// downloads the update chosen for `target` and installs it into `addons_dir`.
+func download_and_install(app *core.App, addons_dir AddonsDir, target Addon, opts InstallOpts) error {
+	zipfile, err := download_checked(app, addons_dir, target, nil)
+	if err != nil {
+		return err
+	}
+	return install_downloaded(app, addons_dir, target, zipfile, opts)
 }
 
 // --- zip pruning
@@ -456,7 +469,7 @@ func install_target_dir(app *core.App) (AddonsDir, error) {
 // `ca` the updates already found.
 func after_install(app *core.App, addons_dir AddonsDir, group_id string, sul []SourceUpdate) {
 	if err := ReloadAddonsDir(app, addons_dir); err != nil {
-		slog.Warn("installed addon but failed to reload addons dir", "error", err)
+		slog.Warn("failed to reload addons directory", core.About(addons_dir.Path), "addons-dir", addons_dir.Path, "error", err)
 		return
 	}
 	if err := Reconcile(app); err != nil {
@@ -470,6 +483,14 @@ func after_install(app *core.App, addons_dir AddonsDir, group_id string, sul []S
 		}
 	}
 	replace_addons_in_state(app, update_idx)
+}
+
+// logs a WARN about the addon `target`, installed into `addons_dir`, when `what` was installed for
+// it and is for another game track.
+func warn_game_track(what string, addons_dir AddonsDir, target Addon, game_tracks mapset.Set[GameTrackID]) {
+	if msg := game_track_mismatch(what, addons_dir, game_tracks); msg != "" {
+		slog.Warn(msg, core.About(addon_result_id(addons_dir.Path, target)))
+	}
 }
 
 // installs the catalogue addon `ca` into the selected addons dir: its update for the
@@ -489,7 +510,7 @@ func InstallCatalogueAddon(app *core.App, ca CatalogueAddon) error {
 		case a.IsPinned && !Updateable(a):
 			return fmt.Errorf("%s is installed and pinned at %s, it is not changed", a.Label, a.PinnedVersion)
 		}
-		slog.Info("addon is already installed, updating it instead", "addon", ca.Label)
+		slog.Info("addon is already installed, updating it instead", core.About(r.ID), "addon", ca.Label)
 		return UpdateAddons(app, []string{r.ID})
 	}
 	if !SUPPORTED_HOSTS.Contains(ca.Source) {
@@ -502,13 +523,14 @@ func InstallCatalogueAddon(app *core.App, ca CatalogueAddon) error {
 	}
 	target := MakeAddonFromCatalogueAddon(addons_dir, ca, sul)
 	if target.SourceUpdate == nil {
-		return errors.New(no_release_message(addons_dir, ca.Source))
+		return errors.New(no_release_message(addons_dir, ca.Source, sul))
 	}
 
 	if err := download_and_install(app, addons_dir, target, InstallOpts{}); err != nil {
 		return err
 	}
-	slog.Info("installed addon", "addon", target.Label, "version", target.SourceUpdate.Version)
+	slog.Info("installed addon", core.About(addon_result_id(addons_dir.Path, target)), "addon", target.Label, "version", target.SourceUpdate.Version)
+	warn_game_track(target.Label, addons_dir, target, target.SourceUpdate.GameTrackIDSet)
 	after_install(app, addons_dir, addon_group_id(target), sul)
 	return nil
 }
@@ -522,7 +544,7 @@ func InstallCatalogueAddons(app *core.App, ca_list []CatalogueAddon) error {
 	err_list := []error{}
 	for _, ca := range ca_list {
 		if err := InstallCatalogueAddon(app, ca); err != nil {
-			slog.Warn("failed to install addon", "addon", ca.Label, "error", err)
+			slog.Warn("failed to install addon", core.About(catalogue_addon_id(ca)), "addon", ca.Label, "error", err)
 			err_list = append(err_list, fmt.Errorf("%s: %w", ca.Label, err))
 		}
 		job.Tick(1)
@@ -532,7 +554,7 @@ func InstallCatalogueAddons(app *core.App, ca_list []CatalogueAddon) error {
 
 // installs the addon at the GitHub, GitLab or WoWInterface URL `raw_url` into the selected
 // addons dir, adding it to the user catalogue.
-// its update is chosen relaxed for the addons dir's game track. the download is checked
+// its update is chosen for the addons dir's game track and strictness. the download is checked
 // to be a valid addon zip before anything changes.
 // clj: `cli.clj/import-addon`, `core.clj/find-addon`
 func InstallAddonFromURL(app *core.App, raw_url string) error {
@@ -557,11 +579,9 @@ func InstallAddonFromURL(app *core.App, raw_url string) error {
 		return fmt.Errorf("failed to find updates for %s: %w", ca.Label, err)
 	}
 
-	relaxed := addons_dir
-	relaxed.Strict = false
-	target := MakeAddonFromCatalogueAddon(relaxed, ca, sul)
+	target := MakeAddonFromCatalogueAddon(addons_dir, ca, sul)
 	if target.SourceUpdate == nil {
-		return errors.New(no_release_message(relaxed, ca.Source))
+		return errors.New(no_release_message(addons_dir, ca.Source, sul))
 	}
 
 	if err := download_and_install(app, addons_dir, target, InstallOpts{}); err != nil {
@@ -570,12 +590,15 @@ func InstallAddonFromURL(app *core.App, raw_url string) error {
 	if err := StarCatalogueAddon(app, ca); err != nil {
 		return err
 	}
-	slog.Info("installed addon from URL", "addon", target.Label, "url", raw_url)
+	slog.Info("installed addon from URL", core.About(addon_result_id(addons_dir.Path, target)), "addon", target.Label, "url", raw_url)
+	warn_game_track(target.Label, addons_dir, target, target.SourceUpdate.GameTrackIDSet)
 	after_install(app, addons_dir, addon_group_id(target), sul)
 	return nil
 }
 
 // installs the local zip file `zipfile` into the selected addons dir.
+// a strict addons dir refuses a zip that is not known to be for its game track, a relaxed one
+// installs it with a warning. nothing says what a local zip is for but its .toc files.
 // installing over an ignored addon keeps it ignored, over a pinned addon removes the pin.
 // the zip file is never deleted.
 // clj: `cli.clj/install-addons-from-file-in-parallel`
@@ -588,10 +611,25 @@ func InstallAddonFromZip(app *core.App, zipfile PathToFile) error {
 	if err != nil {
 		return err
 	}
+	report, err := inspect_zipfile(zipfile)
+	if err == nil {
+		err = valid_addon_zip_file(report)
+	}
+	if err != nil {
+		return fmt.Errorf("not a valid zip file: %w", err)
+	}
+	game_tracks, err := zip_game_tracks(zipfile)
+	if err != nil {
+		return fmt.Errorf("not a valid zip file: %w", err)
+	}
+	if msg := game_track_mismatch("the zip file", addons_dir, game_tracks); addons_dir.Strict && msg != "" {
+		return fmt.Errorf("refusing to install: %s", msg)
+	}
 	if err := install_zip(addons_dir, target, zipfile, InstallOpts{OverwriteIgnored: true, UnpinPinned: true}); err != nil {
 		return err
 	}
-	slog.Info("installed addon from file", "zipfile", zipfile)
+	warn_game_track("the zip file", addons_dir, target, game_tracks)
+	slog.Info("installed addon from file", core.About(addon_result_id(addons_dir.Path, target)), "zipfile", zipfile)
 	after_install(app, addons_dir, addon_group_id(target), nil)
 	return nil
 }

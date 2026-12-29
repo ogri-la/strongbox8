@@ -877,3 +877,12 @@ func TestPanicBadType(t *testing.T) {
 		PanicBadType(42, "string")
 	})
 }
+
+// no number of days is none of a longer unit: 29 days is not "0 months ago".
+func TestFormatTimeHumanOffset__no_zero(t *testing.T) {
+	for days := 1; days < 1000; days++ {
+		actual, err := FormatTimeHumanOffset(time.Now().Add(-time.Duration(days) * 24 * time.Hour))
+		assert.NoError(t, err)
+		assert.False(t, strings.HasPrefix(actual, "0 "), "%d days: %s", days, actual)
+	}
+}

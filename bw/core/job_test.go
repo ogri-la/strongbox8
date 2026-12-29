@@ -144,3 +144,42 @@ func TestFlush(t *testing.T) {
 	app.Flush()
 	assert.True(t, app.HasResult("x"))
 }
+
+func TestJobInfo_Percent(t *testing.T) {
+	cases := []struct {
+		done, total int
+		expected    int
+	}{
+		{0, 0, 0}, {0, 10, 0}, {1, 3, 33}, {10, 10, 100}, {11, 10, 100}, {-1, 10, 0},
+		{5, 0, -1}, // under way, size not known
+	}
+	for _, c := range cases {
+		assert.Equal(t, c.expected, JobInfo{Done: c.done, Total: c.total}.Percent(), "%d of %d", c.done, c.total)
+	}
+}
+
+func TestStartItemJob(t *testing.T) {
+	app := Start()
+	defer app.Stop()
+	app.AddReplaceResults(MakeResult(MakeNS("a", "b", "c"), "x", "a")).Wait()
+	job := app.StartItemJob("a", "downloading")
+	defer job.Finish()
+	if assert.Len(t, app.Jobs(), 1) {
+		assert.Equal(t, "a", app.Jobs()[0].ItemID)
+	}
+	assert.Equal(t, "x", app.GetResult("a").Item)
+}
+
+// a 10 MiB download read 32 KiB at a time announces each whole percentage once.
+func TestJob_SetProgress(t *testing.T) {
+	app := NewApp()
+	job := app.StartItemJob("a", "downloading")
+	defer job.Finish()
+	before := app.JobsVersion()
+	const total = 10 << 20
+	for done := 0; done <= total; done += 32 << 10 {
+		job.SetProgress(done, total)
+	}
+	assert.Equal(t, uint64(100), app.JobsVersion()-before)
+	assert.Equal(t, 100, app.Jobs()[0].Percent())
+}

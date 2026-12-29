@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"slices"
 	"sync"
@@ -40,9 +41,7 @@ var _ http.RoundTripper = (*FixtureTransport)(nil)
 // returns a `FixtureTransport` answering from `routes`, URL => response.
 func NewFixtureTransport(routes map[string]Fixture) *FixtureTransport {
 	ft := &FixtureTransport{routes: map[string]Fixture{}}
-	for url, fixture := range routes {
-		ft.routes[url] = fixture
-	}
+	maps.Copy(ft.routes, routes)
 	return ft
 }
 

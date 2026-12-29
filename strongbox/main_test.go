@@ -60,6 +60,7 @@ func Test_main_gui(t *testing.T) {
 	defer gui.Stop()
 	defer gui.App().Stop() // urgh, this is all over the place. don't bundle app with gui?
 	env.gui = gui
+	gui.App().OpenTarget = func(target string) error { env.opened = append(env.opened, target); return nil }
 
 	for _, testfn := range workflow_subtests(env) {
 		if !t.Run(testfn.label, testfn.fn) {
@@ -73,6 +74,7 @@ func Test_main_gui(t *testing.T) {
 	}{
 		{"default tab count is correct", func(t *testing.T) {
 			assert.True(t, len(gui.TabList) > 0)
+			assert.Equal(t, gui.GetTab("log"), gui.TabList[len(gui.TabList)-1], "the log is last")
 		}},
 		{"a form can be opened, filled, submitted", func(t *testing.T) {
 			tab := gui.TabList[0] // addons dirs
@@ -234,6 +236,10 @@ func Test_main_gui(t *testing.T) {
 			_, child_count, _ = row(root)
 			assert.Equal(t, 3, child_count)
 			assert.Equal(t, given_result_count, len(gui.App().GetResultList()))
+
+			gui.TkSync(func() { tab.OpenProperties(filepath.Join(root, "file.txt")) })
+			assert.Contains(t, tab.PropertyValues(), filepath.Join(root, "file.txt"), "a file has properties too")
+			tab.CloseProperties()
 		}},
 		{"row updates survive tcl-hostile filenames", func(t *testing.T) {
 			tab := gui.GetTab("files")

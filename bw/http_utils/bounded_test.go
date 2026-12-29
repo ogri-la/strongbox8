@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"sync/atomic"
 	"testing"
 
@@ -131,7 +132,7 @@ func TestDownload__maximum_required(t *testing.T) {
 	for _, given := range []int64{0, -1} {
 		_, err := Download(client, "https://example.org/thing", nil, given)
 		assert.Error(t, err)
-		assert.Error(t, DownloadFile(client, "https://example.org/thing", filepath.Join(t.TempDir(), "f"), nil, given))
+		assert.Error(t, DownloadFile(client, "https://example.org/thing", filepath.Join(t.TempDir(), "f"), nil, given, nil))
 	}
 	assert.Empty(t, ft.Requested())
 }
@@ -164,7 +165,7 @@ func TestDownloadFile__over_maximum_leaves_nothing(t *testing.T) {
 			client := &http.Client{Transport: NewFixtureTransport(map[string]Fixture{given: fixture})}
 			dir := t.TempDir()
 
-			err := DownloadFile(client, given, filepath.Join(dir, "addon.zip"), nil, TEST_MAX)
+			err := DownloadFile(client, given, filepath.Join(dir, "addon.zip"), nil, TEST_MAX, nil)
 			assert.ErrorIs(t, err, ErrTooLarge)
 			assert.ErrorContains(t, err, given)
 			assert.Empty(t, dir_entries(t, dir))
@@ -180,10 +181,40 @@ func TestDownloadFile__at_maximum(t *testing.T) {
 	srv := chunked_server(t, TEST_MAX)
 	dest := filepath.Join(t.TempDir(), "addon.zip")
 
-	assert.NoError(t, DownloadFile(&http.Client{}, srv.URL+"/addon.zip", dest, nil, TEST_MAX))
+	assert.NoError(t, DownloadFile(&http.Client{}, srv.URL+"/addon.zip", dest, nil, TEST_MAX, nil))
 	info, err := os.Stat(dest)
 	assert.NoError(t, err)
 	assert.Equal(t, TEST_MAX, info.Size())
+}
+
+func TestDownloadFile__progress(t *testing.T) {
+	const size = 200_000
+	sized := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Length", strconv.Itoa(size))
+		w.Write(make([]byte, size))
+	}))
+	defer sized.Close()
+	cases := []struct {
+		label    string
+		url      string
+		size     int64
+		expected int64 // the total told
+	}{
+		{"size known", sized.URL, size, size},
+		{"size not known", chunked_server(t, TEST_MAX).URL, TEST_MAX, 0},
+	}
+	for _, c := range cases {
+		done, calls := int64(0), 0
+		err := DownloadFile(&http.Client{}, c.url+"/addon.zip", filepath.Join(t.TempDir(), "a"), nil, max(size, TEST_MAX), func(d, total int64) {
+			assert.Greater(t, d, done, c.label)
+			assert.Equal(t, c.expected, total, c.label)
+			done = d
+			calls++
+		})
+		assert.NoError(t, err, c.label)
+		assert.Equal(t, c.size, done, c.label)
+		assert.Positive(t, calls, c.label)
+	}
 }
 
 func TestFormatSize(t *testing.T) {
@@ -194,7 +225,10 @@ func TestFormatSize(t *testing.T) {
 		{50 << 20, "50 MiB"},
 		{1 << 30, "1 GiB"},
 		{1 << 10, "1 KiB"},
-		{1500, "1500 bytes"},
+		{1500, "1.5 KiB"},
+		{1572864, "1.5 MiB"},
+		{1023, "1023 bytes"},
+		{0, "0 bytes"},
 	}
 	for _, c := range cases {
 		assert.Equal(t, c.expected, FormatSize(c.given))

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	mapset "github.com/deckarep/golang-set/v3"
 	"github.com/stretchr/testify/assert"
@@ -452,7 +453,7 @@ func TestApp__egress(t *testing.T) {
 	}
 	_, err := app.Download("https://example.org/", nil, 1<<20)
 	assert.ErrorIs(t, err, http_utils.ErrEgressRefused)
-	assert.ErrorIs(t, app.DownloadFile("http://api.github.com/x.zip", filepath.Join(t.TempDir(), "x.zip"), 1<<20), http_utils.ErrEgressRefused)
+	assert.ErrorIs(t, app.DownloadFile("http://api.github.com/x.zip", filepath.Join(t.TempDir(), "x.zip"), 1<<20, nil), http_utils.ErrEgressRefused)
 
 	assert.Equal(t, []string{api, raw}, ft.Requested())
 	actual := ft.RequestHeaders()
@@ -481,7 +482,7 @@ func TestMapDownloader__maximum(t *testing.T) {
 
 	_, err := app.Download(given, nil, 9)
 	assert.ErrorIs(t, err, http_utils.ErrTooLarge)
-	assert.ErrorIs(t, app.DownloadFile(given, filepath.Join(t.TempDir(), "a"), 9), http_utils.ErrTooLarge)
+	assert.ErrorIs(t, app.DownloadFile(given, filepath.Join(t.TempDir(), "a"), 9, nil), http_utils.ErrTooLarge)
 
 	actual, err := app.Download(given, nil, 10)
 	assert.NoError(t, err)
@@ -490,4 +491,57 @@ func TestMapDownloader__maximum(t *testing.T) {
 
 	_, err = app.Download(given, nil, 0)
 	assert.Error(t, err)
+}
+
+func TestSetDataDir__old_entries_deleted(t *testing.T) {
+	given := t.TempDir()
+	cache_dir := filepath.Join(given, "cache")
+	assert.NoError(t, os.Mkdir(cache_dir, 0o700))
+	for name, days := range map[string]int{"two-days": 2, "thirty-one-days": 31} {
+		path := filepath.Join(cache_dir, name)
+		assert.NoError(t, os.WriteFile(path, nil, 0o600))
+		written := time.Now().AddDate(0, 0, -days)
+		assert.NoError(t, os.Chtimes(path, written, written))
+	}
+	NewApp().SetDataDir(given)
+	assert.FileExists(t, filepath.Join(cache_dir, "two-days"))
+	assert.NoFileExists(t, filepath.Join(cache_dir, "thirty-one-days"))
+}
+
+// a failed request is repeated without waiting in tests, and a stored response is used until
+// the cache is expired or cleared.
+func TestApp__http_cache(t *testing.T) {
+	url := "https://example.org/thing"
+	app := NewApp()
+	app.SetDataDir(t.TempDir())
+	app.AllowHosts("example.org")
+	ft := http_utils.NewFixtureTransport(map[string]http_utils.Fixture{url: {Status: 500}})
+	app.SetNetwork(ft)
+	get := func(expected_requests int) {
+		t.Helper()
+		_, err := app.Download(url, nil, 1<<20)
+		assert.NoError(t, err)
+		assert.Len(t, ft.Requested(), expected_requests)
+	}
+
+	start := time.Now()
+	get(3)
+	assert.Less(t, time.Since(start), time.Second)
+
+	ft.Set(url, http_utils.Fixture{Body: []byte("hi"), Header: http.Header{"Etag": {`"1"`}}})
+	get(4)
+	get(4)
+	app.ExpireHTTPCache()
+	get(5)
+	assert.Equal(t, `"1"`, ft.RequestHeaders()[4].Get("If-None-Match"))
+	assert.NoError(t, app.ClearHTTPCache())
+	get(6)
+	assert.Empty(t, ft.RequestHeaders()[5].Get("If-None-Match"))
+}
+
+func TestApp__http_cache_replaced_transport(t *testing.T) {
+	app := NewApp()
+	app.HTTPClient.Transport = http_utils.NewFixtureTransport(nil)
+	app.ExpireHTTPCache()
+	assert.NoError(t, app.ClearHTTPCache())
 }

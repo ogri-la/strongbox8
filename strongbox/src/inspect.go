@@ -1,6 +1,7 @@
 package strongbox
 
 import (
+	"context"
 	"log/slog"
 	"slices"
 )
@@ -93,9 +94,12 @@ func addon_report(a Addon) AddonReport {
 // returns a report of each addon in the addons dir `ad`, in the order strongbox shows them.
 // an addon that cannot be loaded is logged and left out, as strongbox leaves it out.
 func InspectAddons(ad AddonsDir) ([]AddonReport, error) {
-	addon_list, err := LoadAllInstalledAddons(ad)
+	addon_list, issue_list, err := load_addons(ad)
 	if err != nil {
 		return nil, err
+	}
+	for _, issue := range issue_list {
+		slog.Log(context.Background(), issue.Level, issue.Message, "dir", issue.DirName)
 	}
 	report_list := []AddonReport{}
 	for _, a := range addon_list {

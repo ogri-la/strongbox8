@@ -2,14 +2,15 @@ package strongbox
 
 import (
 	"bw/core"
+	"bw/http_utils"
 	"cmp"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"maps"
-	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -75,6 +76,8 @@ type InstalledAddon struct {
 	// why the directory's nfo file could not be read, naming the file. empty when the
 	// file is valid or absent. an addon with an invalid nfo file is always ignored.
 	NFOInvalid string
+
+	Size int64 // total bytes of the files in the directory
 
 	result_id string // set when shown as the child of an addon, for scoping its own children
 
@@ -250,16 +253,32 @@ type Addon struct {
 	Tags             []string
 	Created          time.Time
 	Updated          time.Time
-	Size             string
+	Size             int64 // total bytes of the files in every directory of the addon
 	PinnedVersion    string
 	InstalledVersion string
 	AvailableVersion string // Addon.SourceUpdate.Version, previously just 'Version'
 	GameVersion      string
 	InterfaceVersion string
 	SourceMapList    []SourceMap // every source the addon is known by, its current source first
+	SourceURLList    []string    // the web page of the addon at each of `SourceMapList`
 }
 
 var _ core.ItemInfo = (*Addon)(nil)
+var _ core.SortableItem = (*Addon)(nil)
+
+// returns the game versions of `interface_versions`, lowest first: "3.4.2, 10.1.5".
+// an interface version that is not valid is left out.
+func format_game_versions(interface_versions mapset.Set[int]) string {
+	ivl := interface_versions.ToSlice()
+	slices.Sort(ivl)
+	gvl := []string{}
+	for _, iv := range ivl {
+		if gv, err := InterfaceVersionToGameVersion(iv); err == nil {
+			gvl = append(gvl, gv)
+		}
+	}
+	return strings.Join(gvl, ", ")
+}
 
 // returns the .toc in `toc_map` that supports `game_track_id`, or nil when none does.
 // among several, the .toc supporting the fewest game tracks wins, then the lowest path.
@@ -487,17 +506,18 @@ func MakeAddon(addons_dir AddonsDir, installed_addon_list []InstalledAddon, prim
 
 	// case "game-version": [100105, 30402] => "10.1.5, 3.4.2"
 	if has_toc {
-		ivl := a.TOC.InterfaceVersionSet.ToSlice()
-		slices.Sort(ivl)
-
-		gvl := []string{}
-		for _, iv := range ivl {
-			gv, err := InterfaceVersionToGameVersion(iv)
-			if err == nil {
-				gvl = append(gvl, gv)
-			}
+		a.GameVersion = format_game_versions(a.TOC.InterfaceVersionSet)
+	} else {
+		// no .toc suits the game track, so show what the addon does support
+		declared := mapset.NewSet[int]()
+		for _, toc := range primary_addon.TOCMap {
+			declared = declared.Union(toc.InterfaceVersionSet)
 		}
-		a.GameVersion = strings.Join(gvl, ", ")
+		a.GameVersion = format_game_versions(declared)
+	}
+
+	for _, ia := range installed_addon_list {
+		a.Size += ia.Size
 	}
 
 	// case "installed-version": // v1.2.3, foo-bar.zip.v1, 10.12.0v1.4.2, 12312312312
@@ -552,6 +572,11 @@ func MakeAddon(addons_dir AddonsDir, installed_addon_list []InstalledAddon, prim
 	}
 	if len(sml) > 0 {
 		a.SourceMapList = sml
+	}
+	for _, sm := range sml {
+		if host, err := addon_source(sm.Source); err == nil && valid_source_id(sm.Source, string(sm.SourceID)) == nil {
+			a.SourceURLList = append(a.SourceURLList, host.WebURL(string(sm.SourceID)))
+		}
 	}
 
 	// case "updated":
@@ -630,6 +655,7 @@ func (a Addon) ItemKeys() []string {
 		"combined-version",
 		"source-id",
 		"game-version",
+		"starred",
 	}
 }
 
@@ -648,6 +674,51 @@ func combined_version(a Addon) string {
 		return strings.TrimSpace("(pinned) " + version)
 	}
 	return version
+}
+
+// returns what is said of the addon `a` in the status column, after its problems.
+// clj: `jfx.clj/uber-button`
+func addon_status(a Addon) []core.StatusMark {
+	mark_list := []core.StatusMark{}
+	if a.IsIgnored {
+		mark_list = append(mark_list, core.StatusMark{Symbol: "⚪", Text: "ignored"})
+	}
+	if a.IsPinned {
+		mark_list = append(mark_list, core.StatusMark{Symbol: "⚫", Text: "pinned to " + a.PinnedVersion})
+	}
+	if Updateable(a) {
+		mark_list = append(mark_list, core.StatusMark{Symbol: "↦", Text: a.AvailableVersion + " available"})
+	}
+	return mark_list
+}
+
+// returns the marks for the result `r` in the status column and `true`, or `false` when it is not an
+// addon.
+func Status(r core.Result) ([]core.StatusMark, bool) {
+	if a, is_addon := r.Item.(Addon); is_addon {
+		return addon_status(a), true
+	}
+	return nil, false
+}
+
+// divides the tags in a column.
+const TAG_SEPARATOR = ", "
+
+const (
+	symbol_starred     = "★"
+	symbol_not_starred = "☆"
+)
+
+// returns the star of the addon `a`: filled when it is in the user catalogue, empty when it can be
+// added, and "" when it matches nothing in the catalogue.
+func addon_star(a Addon) string {
+	switch {
+	case a.CatalogueAddon == nil:
+		return ""
+	case a.CatalogueAddon.Starred():
+		return symbol_starred
+	}
+	return symbol_not_starred
 }
 
 func (a Addon) ItemMap() map[string]string {
@@ -676,21 +747,39 @@ func (a Addon) ItemMap() map[string]string {
 		version = a.AvailableVersion
 	}
 
+	size := ""
+	if a.Size > 0 {
+		size = http_utils.FormatSize(a.Size)
+	}
+
 	return map[string]string{
 		"source":                     a.Source,
 		core.ITEM_FIELD_NAME:         a.Label,
 		core.ITEM_FIELD_DESC:         a.Description,
 		core.ITEM_FIELD_URL:          a.URL,
-		"tags":                       strings.Join(a.Tags, ", "),
+		"tags":                       strings.Join(a.Tags, TAG_SEPARATOR),
 		core.ITEM_FIELD_DATE_CREATED: created_str,
 		core.ITEM_FIELD_DATE_UPDATED: updated_str,
-		"size":                       a.Size,
+		"size":                       size,
 		"installed-version":          a.InstalledVersion,
 		"available-version":          a.AvailableVersion,
 		"version":                    version,
 		"combined-version":           combined_version(a),
 		"source-id":                  a.SourceID,
 		"game-version":               a.GameVersion,
+		"starred":                    addon_star(a),
+	}
+}
+
+func (a Addon) ItemSortMap() map[string]string {
+	size := ""
+	if a.Size > 0 {
+		size = core.SortableInt(a.Size)
+	}
+	return map[string]string{
+		core.ITEM_FIELD_DATE_CREATED: core.SortableTime(a.Created),
+		core.ITEM_FIELD_DATE_UPDATED: core.SortableTime(a.Updated),
+		"size":                       size,
 	}
 }
 
@@ -779,32 +868,53 @@ func Updateable(a Addon) bool {
 
 // ---
 
+// returns the total bytes of the files in the directory `dir` and those below it.
+// symbolic links within it are not followed. what cannot be read is left out.
+func dir_size(dir PathToDir) int64 {
+	// the addon directory may itself be a link, to a developer's checkout
+	if target, err := filepath.EvalSymlinks(dir); err == nil {
+		dir = target
+	}
+	var size int64
+	filepath.WalkDir(dir, func(_ string, entry fs.DirEntry, err error) error {
+		if err != nil || !entry.Type().IsRegular() {
+			return nil
+		}
+		if info, err := entry.Info(); err == nil {
+			size += info.Size()
+		}
+		return nil
+	})
+	return size
+}
+
 // reads the .toc and nfo data in the given `addon_dir` as a single `InstalledAddon`.
 // loads everything it can about the addon regardless of game track, strictness, pinned
 // status or ignore status: filtering is the caller's job.
-// an nfo file that cannot be read is logged at WARN and treated as absent, making the
-// addon ignored. it is never deleted.
+// an nfo file or a .toc file that cannot be read is treated as absent and has an issue. the
+// former makes the addon ignored, and is never deleted.
 // returns an error when the .toc files cannot be read.
 // clj: `addon.clj/-load-installed-addon`
-func load_installed_addon(addon_dir PathToAddon) (InstalledAddon, error) {
-	toc_map, err := ParseAllAddonTocFiles(addon_dir)
+func load_installed_addon(addon_dir PathToAddon) (InstalledAddon, []Issue, error) {
+	toc_map, issue_list, err := ParseAllAddonTocFiles(addon_dir)
 	if err != nil {
-		return InstalledAddon{}, fmt.Errorf("failed to load addon: %w", err)
+		return InstalledAddon{}, nil, fmt.Errorf("failed to load addon: %w", err)
 	}
 	if len(toc_map) == 0 {
-		return InstalledAddon{}, fmt.Errorf("failed to load addon, none of its .toc files can be read: %s", addon_dir)
+		return InstalledAddon{}, nil, fmt.Errorf("failed to load addon, none of its .toc files can be read: %s", addon_dir)
 	}
 	nfo_file, err := read_nfo_file(addon_dir)
 	nfo_invalid := ""
 	if err != nil && !errors.Is(err, ErrNFODNE) {
-		slog.Warn("ignoring addon, its nfo data cannot be read", "error", err)
+		issue_list = append(issue_list, warn_issue("ignoring addon, its nfo (metadata) file cannot be used: %v", err))
 		nfo_file = NFOFile{}
 		nfo_invalid = err.Error()
 	}
-	url := (&url.URL{Scheme: "file", Path: addon_dir}).String()
+	url := core.FileURL(addon_dir)
 	ia := MakeInstalledAddon(url, filepath.Base(addon_dir), toc_map, nfo_file, version_controlled(addon_dir))
 	ia.NFOInvalid = nfo_invalid
-	return ia, nil
+	ia.Size = dir_size(addon_dir)
+	return ia, issue_list, nil
 }
 
 // returns the 'main' directory out of `toplevel_dirs`, or an error when it cannot be
@@ -921,30 +1031,41 @@ func sort_addons(addon_list []Addon) {
 	})
 }
 
+// a problem found while loading the addons in an addons dir.
+type load_issue struct {
+	Issue
+	DirName string // the addon directory it is about. empty when it is about the addons dir
+}
+
 // reads the .toc and nfo data of every addon in the given `addons_dir`, groups them by
-// nfo group ID and returns one `Addon` per group, sorted by label.
-// addons that fail to load are logged and skipped, they do not fail the whole read.
+// nfo group ID and returns one `Addon` per group, sorted by label, with the problems found.
+// addons that fail to load are skipped and have an issue, they do not fail the whole read.
 // Blizzard's own addons are skipped.
 // clj: `addon.clj/load-all-installed-addons`, `toc.clj/parse-addon-toc-guard`
-func LoadAllInstalledAddons(addons_dir AddonsDir) ([]Addon, error) {
+func load_addons(addons_dir AddonsDir) ([]Addon, []load_issue, error) {
 	dir_list, err := core.DirList(addons_dir.Path)
 	if err != nil {
-		return []Addon{}, err
+		return []Addon{}, nil, err
 	}
 
+	issue_list := []load_issue{}
 	installed_addon_list := []InstalledAddon{}
 	for _, full_path := range dir_list {
 		if BlizzardAddon(full_path) {
 			continue
 		}
-		if err := valid_dir_name(filepath.Base(full_path)); err != nil {
-			slog.Warn("skipping addon directory, its name is not valid", "addons-dir", addons_dir.Path, "dir", fmt.Sprintf("%q", filepath.Base(full_path)), "error", err)
+		name := filepath.Base(full_path)
+		if err := valid_dir_name(name); err != nil {
+			issue_list = append(issue_list, load_issue{Issue: warn_issue("skipping directory %q, its name is not valid: %v", name, err)})
 			continue
 		}
-		ia, err := load_installed_addon(full_path)
+		ia, addon_issue_list, err := load_installed_addon(full_path)
 		if err != nil {
-			slog.Warn("failed to load addon", "error", err)
+			issue_list = append(issue_list, load_issue{Issue: warn_issue("skipping directory %q, it is not an addon: %v", name, err)})
 			continue
+		}
+		for _, issue := range addon_issue_list {
+			issue_list = append(issue_list, load_issue{issue, name})
 		}
 		if reason := ignored_reason(ia); reason != "" {
 			slog.Debug("addon is ignored", "addons-dir", addons_dir.Path, "dir", ia.DirName, "reason", reason)
@@ -952,7 +1073,14 @@ func LoadAllInstalledAddons(addons_dir AddonsDir) ([]Addon, error) {
 		installed_addon_list = append(installed_addon_list, ia)
 	}
 
-	return group_installed_addons(addons_dir, installed_addon_list), nil
+	return group_installed_addons(addons_dir, installed_addon_list), issue_list, nil
+}
+
+// returns the addons in `addons_dir`, see `load_addons`. problems found are not reported: they
+// are logged when the addons are loaded into state, see `addons_dir_results`.
+func LoadAllInstalledAddons(addons_dir AddonsDir) ([]Addon, error) {
+	addon_list, _, err := load_addons(addons_dir)
+	return addon_list, err
 }
 
 // returns an error when `dir_name` is not a directory strictly inside `addons_dir`: a
@@ -987,14 +1115,14 @@ func _remove_addon(ia InstalledAddon, addons_dir AddonsDir, group_id string) err
 	// directory since.
 	nfo_file, err := read_nfo_file(final_addon_path)
 	if err != nil && !errors.Is(err, ErrNFODNE) {
-		return fmt.Errorf("failed to read nfo data during removal: %w", err)
+		return fmt.Errorf("failed to read metadata during removal: %w", err)
 	}
 
 	if group_id != "" && nfo_file.IsMutualDependency() {
 		// other addons use this directory, just remove this addon's nfo entry
 		err = write_nfo_file(final_addon_path, nfo_file_rm(nfo_file, group_id))
 		if err != nil {
-			return fmt.Errorf("failed to write nfo data during removal of mutual dependency addon: %w", err)
+			return fmt.Errorf("failed to write metadata during removal of mutual dependency addon: %w", err)
 		}
 		slog.Debug("removed addon as mutual dependency", "addon", final_addon_path)
 		return nil
@@ -1015,7 +1143,7 @@ func _remove_addon(ia InstalledAddon, addons_dir AddonsDir, group_id string) err
 // does not refuse to remove an ignored addon, callers check that first.
 func remove_addon(addon Addon, addons_dir AddonsDir) error {
 	if addon.IsIgnored {
-		slog.Warn("deleting ignored addon", "addon", addon.Label, "addons-dir", addons_dir.Path)
+		slog.Warn("deleting ignored addon", core.About(addon_result_id(addons_dir.Path, addon)), "addon", addon.Label, "addons-dir", addons_dir.Path)
 	}
 
 	group_id := ""
@@ -1053,7 +1181,7 @@ func forget_group(addons_dir AddonsDir, group_id string) error {
 			continue
 		}
 		if err != nil {
-			slog.Warn("cannot read nfo file, leaving it unchanged", "dir", dir, "error", err)
+			slog.Debug("cannot read nfo (metadata) file, leaving it unchanged", "dir", dir, "error", err)
 			continue
 		}
 		if !slices.ContainsFunc(f.Stack, func(n NFO) bool { return n.GroupID == group_id }) {

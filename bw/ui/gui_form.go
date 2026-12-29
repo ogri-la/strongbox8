@@ -292,6 +292,9 @@ func render_service_arg_def(app *core.App, parent tk.Widget, argdef core.ArgDef,
 	if argdef.DefaultFn != nil {
 		default_val = argdef.DefaultFn(app)
 	}
+	if argdef.DefaultArgsFn != nil {
+		default_val = argdef.DefaultArgsFn(app, form_args)
+	}
 	if argval_str, is_str := argval.(string); is_str && argval_str != "" {
 		default_val = argval_str
 	}
@@ -455,7 +458,7 @@ func RenderServiceForm(gui *GUIUI, parent tk.Widget, form core.Form) *GUIForm {
 	submit_btn.OnCommand(func() {
 		args, ferr := gui_form.SubmitFields()
 		if ferr != nil {
-			slog.Warn("form is invalid", "error", ferr.Error, "field-errors", ferr.FieldErrorList)
+			slog.Debug("form is invalid", "error", ferr.Error, "field-errors", ferr.FieldErrorList)
 			return
 		}
 

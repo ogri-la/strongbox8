@@ -82,7 +82,7 @@ func Test_ParseAllAddonTocFiles__v7(t *testing.T) {
 	os.MkdirAll(addon_dir, 0o755)
 	os.WriteFile(filepath.Join(addon_dir, "SomeAddon.toc"), []byte(v7_toc_file_contents), 0o644)
 
-	toc_map, err := ParseAllAddonTocFiles(addon_dir)
+	toc_map, _, err := ParseAllAddonTocFiles(addon_dir)
 	assert.NoError(t, err)
 	actual := toc_map["SomeAddon.toc"]
 	assert.Equal(t, "addon-name", actual.Name)

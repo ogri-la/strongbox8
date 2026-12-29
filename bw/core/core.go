@@ -7,6 +7,7 @@ package core
 
 import (
 	"bw/http_utils"
+	"context"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -103,6 +104,13 @@ var (
 	// provider is hinting that this result should be de-emphasised, such as one it is
 	// leaving alone
 	TAG_MUTED = "muted"
+
+	// this result is the one in use, such as the directory new things go in
+	TAG_CURRENT = "current"
+
+	// this result is itself a problem, such as a warning in the log
+	TAG_WARNING = "warning"
+	TAG_ERROR   = "error"
 )
 
 // ---
@@ -111,6 +119,9 @@ type ActionType = string
 
 var (
 	ACTION_SWITCH_TAB ActionType = "switch-tab" // payload is `string` (tab title)
+	ACTION_SEARCH_TAB ActionType = "search-tab" // payload is `TabSearch`
+
+	ACTION_OPEN_PROPERTIES ActionType = "open-properties" // payload is `string` (result ID). opens it in the current tab
 )
 
 type Action struct {
@@ -182,6 +193,8 @@ type App struct {
 
 	Menu []Menu
 
+	TabPartsList []TabParts // what each started provider adds to tabs
+
 	observers []StateObserver
 
 	update_chan StateUpdateChan
@@ -189,6 +202,11 @@ type App struct {
 	stop_mu     sync.RWMutex // held for reading while queueing from a goroutine, for writing while stopping
 
 	jobs *job_store // running background jobs, see `StartJob`
+	log  *log_store // messages logged, see `LogHandler`
+
+	// opens a URL or directory outside the app, see `OpenLink`. replace it to open nothing, as
+	// in tests.
+	OpenTarget func(target string) error
 
 	atomic *sync.Mutex
 
@@ -200,6 +218,7 @@ type App struct {
 
 	egress_policy *http_utils.EgressPolicy // where the app's requests may go, see `AllowHosts`
 	egress        *http_utils.Egress       // the transport enforcing `egress_policy`
+	retry         *http_utils.Retry        // repeats requests `egress` failed to make
 }
 
 // todo: NewApp => MakeApp
@@ -216,16 +235,20 @@ func NewApp() *App {
 		update_chan:      make(chan StateUpdate, 100),
 		atomic:           &sync.Mutex{},
 		jobs:             new_job_store(),
+		log:              new_log_store(),
+		OpenTarget:       open_target,
 	}
 	app.state.Store(&state)
 
-	// requests pass through the cache, which follows redirects, then the egress policy.
+	// requests pass through the cache, which follows redirects, then the transport that
+	// repeats failures, then the egress policy.
 	// the client follows no redirect itself, so none can skip the policy.
 	// caching is off until `SetDataDir` says where the cache lives.
 	app.egress_policy = http_utils.NewEgressPolicy()
 	app.egress = &http_utils.Egress{Policy: app.egress_policy, Next: http_utils.DefaultTransport()}
+	app.retry = &http_utils.Retry{Next: app.egress}
 	app.HTTPClient = &http.Client{
-		Transport:     &http_utils.FileCachingRequest{Next: app.egress, Allow: app.egress_policy.Check},
+		Transport:     &http_utils.FileCachingRequest{Next: app.retry, Allow: app.egress_policy.Check},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 	return &app
@@ -273,6 +296,9 @@ func results_list_index(results_list []Result) map[string]int {
 
 func (app *App) process_update(update StateUpdate) {
 	if update.Action != nil {
+		if update.Action.Type == ACTION_LOG_CHANGED {
+			app.log.announced.Store(false) // a change from here on is announced again
+		}
 		for _, obs := range app.observers {
 			obs.OnAction(*update.Action)
 		}
@@ -517,6 +543,23 @@ func _find_descendents(idx map[string][]string, id string) mapset.Set[string] {
 
 	recurse(id)
 	return to_be_removed
+}
+
+// returns the IDs of every descendent of the result `parent_id` in `result_list`.
+func DescendentIDs(result_list []Result, parent_id string) mapset.Set[string] {
+	children := _build_tree_map(result_list)
+	found := mapset.NewSet[string]()
+	queue := []string{parent_id}
+	for len(queue) > 0 {
+		id := queue[0]
+		queue = queue[1:]
+		for _, child_id := range children[id] {
+			if found.Add(child_id) {
+				queue = append(queue, child_id)
+			}
+		}
+	}
+	return found
 }
 
 // queues a removal of every result where `filter_fn(result)` is true,
@@ -827,26 +870,53 @@ func (app *App) SetCredential(host string, header string, value string) {
 }
 
 // replaces what makes the app's real requests with `network`, keeping the cache, the
-// redirect handling and the egress policy in front of it. used by tests.
+// redirect handling, the repeating of failed requests and the egress policy in front of it.
+// used by tests, so repeats are made without waiting.
 func (app *App) SetNetwork(network http.RoundTripper) {
 	app.egress.Next = network
+	app.retry.Wait = func(context.Context, time.Duration) error { return nil }
+}
+
+// returns the transport that caches the app's responses, or nil when a test replaced it.
+func (app *App) http_cache() *http_utils.FileCachingRequest {
+	caching, _ := app.HTTPClient.Transport.(*http_utils.FileCachingRequest)
+	return caching
+}
+
+// expires every stored HTTP response, so hosts are asked again. nothing is deleted.
+func (app *App) ExpireHTTPCache() {
+	if caching := app.http_cache(); caching != nil {
+		caching.Expire()
+	}
+}
+
+// deletes every stored HTTP response. a response that cannot be deleted does not stop the
+// others, and is in the error returned.
+func (app *App) ClearHTTPCache() error {
+	caching := app.http_cache()
+	if caching == nil || caching.Dir == "" {
+		return nil
+	}
+	cleared, err := http_utils.ClearCache(caching.Dir)
+	slog.Info("cleared the HTTP cache", "num-files", cleared)
+	return err
 }
 
 // sets the app's data directory and keeps the HTTP cache in its `cache` subdirectory,
-// readable only by the user, deleting cache entries that have expired.
+// readable only by the user, deleting entries not used for `http_utils.CACHE_KEEP_AGE`.
 // a transport replaced with something other than a `FileCachingRequest`, as in tests, is
 // left alone.
 func (app *App) SetDataDir(data_dir string) {
 	app.State().SetKeyAnyVal("app.data-dir", data_dir)
-	caching, is_caching := app.HTTPClient.Transport.(*http_utils.FileCachingRequest)
-	if !is_caching {
+	caching := app.http_cache()
+	if caching == nil {
 		return
 	}
 	caching.Dir = filepath.Join(data_dir, "cache")
 	if err := http_utils.SecureCacheDir(caching.Dir); err != nil {
 		slog.Warn("failed to make HTTP cache private", "cache-dir", caching.Dir, "error", err)
 	}
-	pruned, err := http_utils.PruneCache(caching.Dir, http_utils.DEFAULT_CACHE_MAX_AGE, time.Now())
+	pruned, err := http_utils.PruneCache(caching.Dir, http_utils.CACHE_KEEP_AGE, time.Now())
 	if err != nil {
 		slog.Warn("failed to prune HTTP cache", "cache-dir", caching.Dir, "error", err)
 	} else if pruned > 0 {
@@ -929,6 +999,40 @@ func StopProviderService(thefn func(*App, ServiceFnArgs) ServiceResult) Service 
 	}
 }
 
+// a filter for the rows of a tab, over the values in one of its columns. its control is:
+//   - a tick box, when `Only` is set, for the rows with that value.
+//   - the values chosen by clicking cells, when `Separator` is set, for a column whose cells hold
+//     several values. a row needs any or all of them.
+//   - a menu of the column's values, otherwise.
+type TabFilter struct {
+	Column    string // title of the column
+	Label     string // "starred only", "host"
+	Only      string // "★"
+	Separator string // ", "
+}
+
+// a tab to bring to the front, and the text to put in its search box. its filters are cleared.
+type TabSearch struct {
+	Tab  string // title
+	Text string
+}
+
+// what a provider adds to a tab.
+type TabParts struct {
+	Tab          string   // title of the tab
+	ServiceIDs   []string // each has a button beside the search box. one that accepts items acts on the selection
+	EmptyMessage string   // shown while the tab has no rows
+
+	FilterList     []TabFilter
+	NoMatchMessage string // shown while the tab has rows and none matches the search and filters
+}
+
+// what a provider says about the application while nothing is running.
+type StatusText struct {
+	Text      string // "3 addons". "" says nothing
+	ServiceID string // called when the text is clicked. "" for none
+}
+
 // a source of services, item handlers and menus.
 // register one with `App.RegisterProvider`, then start it with `App.StartProviders`.
 type Provider interface {
@@ -936,6 +1040,9 @@ type Provider interface {
 	// a list of services that this Provider provides.
 	ServiceList() []ServiceGroup
 	Menu() []Menu
+	Tabs() []TabParts
+	// asked after each change to state, so it must be quick. several changes may be answered by one.
+	Status(*App) StatusText
 }
 
 func (app *App) RegisterProvider(p Provider) {
@@ -946,10 +1053,26 @@ func (app *App) ProviderStarted(p Provider) bool {
 	return len(app.ProviderList) > 0 && !app.FailedProviders.Contains(p)
 }
 
-// starts every registered provider, then registers its services, item handlers and menus.
+// returns what each started provider says about the application now, leaving out those with nothing to
+// say.
+func (app *App) StatusTextList() []StatusText {
+	status_list := []StatusText{}
+	for _, p := range app.ProviderList {
+		if app.FailedProviders.Contains(p) {
+			continue
+		}
+		if status := p.Status(app); status.Text != "" {
+			status_list = append(status_list, status)
+		}
+	}
+	return status_list
+}
+
+// starts every registered provider, then registers its services, item handlers, menus and what it
+// adds to tabs.
 // a provider is started by calling its `core.START_PROVIDER_SERVICE` service, if it has one.
 // a provider whose start service returns an error is added to `app.FailedProviders` and
-// contributes no services, handlers or menus.
+// contributes none of these.
 func (app *App) StartProviders() {
 	slog.Debug("starting providers", "num-providers", len(app.ServiceGroupList)) // bug: mismatch between len and num started
 	for i, provider := range app.ProviderList {
@@ -989,6 +1112,7 @@ func (app *App) StartProviders() {
 			continue
 		}
 		app.Menu = MergeMenus(app.Menu, p.Menu())
+		app.TabPartsList = append(app.TabPartsList, p.Tabs()...)
 	}
 }
 
@@ -1045,7 +1169,7 @@ func Start() *App {
 	*/
 	// ---
 
-	slog.Info("app started", "app", app)
+	slog.Debug("app started")
 	go app.ProcessUpdateLoop()
 
 	return app

@@ -86,12 +86,6 @@ These need an OpenSpec change each, on their own branch.
 - Includes deciding whether to refuse zips containing executables (`.exe`, `.dll`, `.so`,
   `.sh`, `.bat`, `.ps1`).
 
-### X5 recovery from an invalid nfo file
-
-An addon whose nfo file is invalid is ignored, and every operation that changes the file is
-refused: remove, ignore, pin, stop ignoring, and a zip install over it. Strongbox does not
-delete the file, so the user must remove it by hand. Strongbox has no recovery path for it.
-
 ### X6 signed releases
 
 Releases have sha256 files, published beside the binaries. They detect a damaged download, not a

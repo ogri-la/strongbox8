@@ -2,10 +2,17 @@ package strongbox
 
 import (
 	"bw/core"
+	"bw/http_utils"
+	"cmp"
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
+	"slices"
+	"strings"
 	"sync/atomic"
+
+	mapset "github.com/deckarep/golang-set/v3"
 )
 
 // updating, re-installing and installing specific releases of installed addons.
@@ -53,26 +60,39 @@ func keep_match(app *core.App, id string, a Addon) {
 	mark_installed_in_state(app)
 }
 
-// installs the release `release` of the addon in the result `id`, marking it busy until
-// the addons dir is reloaded.
+// a release chosen for an installed addon.
+type release_install struct {
+	ID      string // the addon's result ID
+	Addon   Addon  // as it was when the release was chosen
+	Release SourceUpdate
+	Warning string // what to warn the user about once it is installed, or ""
+}
+
+// returns the addon to install, with the release chosen for it.
+func (ri release_install) target() Addon {
+	target := install_target(ri.Addon)
+	target.SourceUpdate = &ri.Release
+	return target
+}
+
+// installs `zipfile`, downloaded for `ri`, and reloads the addons dir. messages about the addon
+// are counted from now on.
 // an addon strongbox did not install changes result ID once installed, see
 // `addon_result_id`: its catalogue match and updates move to the new ID.
-func install_release(app *core.App, id string, a Addon, release SourceUpdate) error {
-	target := install_target(a)
-	target.SourceUpdate = &release
-	set_busy(app, id, true)
-	err := download_and_install(app, *a.AddonsDir, target, InstallOpts{})
-	if err != nil {
-		set_busy(app, id, false)
+func install_release(app *core.App, ri release_install, zipfile PathToFile) error {
+	addons_dir, target := *ri.Addon.AddonsDir, ri.target()
+	app.RestartLogCounts(ri.ID)
+	err := install_downloaded(app, addons_dir, target, zipfile, InstallOpts{})
+	// also after a failure: what is wrong with the addon as it is now is logged again
+	if rerr := ReloadAddonsDir(app, addons_dir); rerr != nil {
+		slog.Warn("failed to reload addons directory", core.About(addons_dir.Path), "addons-dir", addons_dir.Path, "error", rerr)
 		return err
 	}
-	if err := ReloadAddonsDir(app, *a.AddonsDir); err != nil {
-		set_busy(app, id, false)
-		slog.Warn("updated addon but failed to reload addons dir", "error", err)
-		return nil
+	if err != nil {
+		return err
 	}
-	if new_id := addon_result_id(a.AddonsDir.Path, target); new_id != id {
-		keep_match(app, new_id, a)
+	if new_id := addon_result_id(addons_dir.Path, target); new_id != ri.ID {
+		keep_match(app, new_id, ri.Addon)
 	}
 	return nil
 }
@@ -90,33 +110,121 @@ func addon_by_id(app *core.App, id string) (Addon, error) {
 	return a, nil
 }
 
-// updates the addons in the results `id_list` that can be updated, one at a time, as a
-// job. the others are skipped. a failure is reported and the rest are still updated.
-// returns the failures joined.
-func UpdateAddons(app *core.App, id_list []string) error {
-	job := app.StartJob("updating", len(id_list))
-	defer job.Finish()
+// returns a function showing the progress of a download as that of `job`.
+func report_progress(job *core.Job) http_utils.ProgressFn {
+	return func(done int64, total int64) { job.SetProgress(int(done), int(total)) }
+}
+
+// how many addons are downloaded at once.
+const DOWNLOAD_CONCURRENCY = 4
+
+// orders installs by addon name, then by result ID, which holds the group ID.
+// the order decides which addon wins a directory they share, so it is always the same.
+func compare_release_install(a, b release_install) int {
+	return cmp.Or(strings.Compare(a.target().Name, b.target().Name), strings.Compare(a.ID, b.ID))
+}
+
+// installs each of `ri_list` as the job `job_name`: their zips are downloaded together, then
+// installed one at a time in the order of `compare_release_install`.
+// an addon `wanted` no longer accepts when its turn comes, or that is gone, is skipped: an
+// earlier install may have replaced it, or the user changed it while it was downloaded.
+// a failure is reported and the rest are still installed. returns the failures joined.
+func install_releases(app *core.App, job_name string, ri_list []release_install, wanted func(Addon) bool) error {
+	type download struct {
+		zipfile PathToFile
+		err     error
+	}
+	job_idx := map[string]*core.Job{} // result ID => the job showing the progress of its addon
+	fetch := func(ri release_install) download {
+		zipfile, err := download_checked(app, *ri.Addon.AddonsDir, ri.target(), report_progress(job_idx[ri.ID]))
+		return download{zipfile, err}
+	}
+
+	ri_list = slices.SortedFunc(slices.Values(ri_list), compare_release_install)
+	for _, ri := range ri_list {
+		set_busy(app, ri.ID, true)
+		job := app.StartItemJob(ri.ID, job_name)
+		defer job.Finish()
+		job_idx[ri.ID] = job
+	}
+
+	// zips are named, and pruned after an install, by addon name. a second addon with the same
+	// name is downloaded when its turn comes, so neither replaces nor deletes the other's zip.
+	seen := mapset.NewSet[string]()
+	download_list := []release_install{}
+	for _, ri := range ri_list {
+		if seen.Add(slugify(ri.target().Name)) {
+			download_list = append(download_list, ri)
+		}
+	}
+
+	downloading := app.StartJob("downloading", len(download_list))
+	defer downloading.Finish()
+	result_list := map_concurrently(DOWNLOAD_CONCURRENCY, download_list, func(ri release_install) download {
+		defer downloading.Tick(1)
+		return fetch(ri)
+	})
+	downloaded := map[string]download{} // result ID => its download
+	for i, ri := range download_list {
+		downloaded[ri.ID] = result_list[i]
+	}
+
+	installing := app.StartJob(job_name, len(ri_list)) // started first, so the app is never idle in between
+	defer installing.Finish()
+	downloading.Finish()
+
 	err_list := []error{}
-	for _, id := range id_list {
+	for _, ri := range ri_list {
 		func() {
-			defer job.Tick(1)
-			a, err := addon_by_id(app, id)
+			defer installing.Tick(1)
+			defer job_idx[ri.ID].Finish()
+			defer set_busy(app, ri.ID, false)
+			d, is_downloaded := downloaded[ri.ID]
+			if current, err := addon_by_id(app, ri.ID); err != nil || !wanted(current) {
+				slog.Info("addon has changed since its download started, skipping it", core.About(ri.ID), "addon", ri.Addon.Label)
+				if d.zipfile != "" {
+					os.Remove(d.zipfile)
+				}
+				return
+			}
+			if !is_downloaded {
+				d = fetch(ri)
+			}
+			err := d.err
+			if err == nil {
+				err = install_release(app, ri, d.zipfile)
+			}
 			if err != nil {
-				err_list = append(err_list, err)
+				slog.Warn("failed to install release", core.About(ri.ID), "addon", ri.Addon.Label, "version", ri.Release.Version, "error", err)
+				err_list = append(err_list, fmt.Errorf("%s: %w", ri.Addon.Label, err))
 				return
 			}
-			if !Updateable(a) {
-				return
+			about := core.About(addon_result_id(ri.Addon.AddonsDir.Path, ri.target()))
+			slog.Info("installed addon", about, "addon", ri.Addon.Label, "version", ri.Release.Version)
+			if ri.Warning != "" {
+				slog.Warn(ri.Warning, about, "addon", ri.Addon.Label, "installed-version", ri.Addon.InstalledVersion, "version", ri.Release.Version)
 			}
-			if err := install_release(app, id, a, *a.SourceUpdate); err != nil {
-				slog.Warn("failed to update addon", "addon", a.Label, "error", err)
-				err_list = append(err_list, fmt.Errorf("%s: %w", a.Label, err))
-				return
-			}
-			slog.Info("updated addon", "addon", a.Label, "version", a.SourceUpdate.Version)
 		}()
 	}
 	return errors.Join(err_list...)
+}
+
+// updates the addons in the results `id_list` that can be updated, see `install_releases`.
+// the others are skipped. returns the failures joined.
+func UpdateAddons(app *core.App, id_list []string) error {
+	err_list := []error{}
+	ri_list := []release_install{}
+	for _, id := range id_list {
+		a, err := addon_by_id(app, id)
+		if err != nil {
+			err_list = append(err_list, err)
+			continue
+		}
+		if Updateable(a) {
+			ri_list = append(ri_list, release_install{ID: id, Addon: a, Release: *a.SourceUpdate})
+		}
+	}
+	return errors.Join(append(err_list, install_releases(app, "updating", ri_list, Updateable))...)
 }
 
 var ErrUpdatesInProgress = errors.New("updates in progress, 'update all' ignored")
@@ -164,33 +272,28 @@ func reinstall_release(a Addon) (SourceUpdate, bool, bool) {
 }
 
 // re-installs the addons in the results `id_list`, each at its installed version when
-// the host still offers it. addons that cannot be re-installed are skipped.
-// returns the failures joined.
+// the host still offers it, see `install_releases`. addons that cannot be re-installed are
+// skipped. returns the failures joined.
 func ReinstallAddons(app *core.App, id_list []string) error {
-	job := app.StartJob("re-installing", len(id_list))
-	defer job.Finish()
 	err_list := []error{}
+	ri_list := []release_install{}
 	for _, id := range id_list {
-		func() {
-			defer job.Tick(1)
-			a, err := addon_by_id(app, id)
-			if err != nil || !re_installable(a) {
-				return
-			}
-			release, same_version, ok := reinstall_release(a)
-			if !ok {
-				err_list = append(err_list, fmt.Errorf("%s: no release to re-install", a.Label))
-				return
-			}
-			if !same_version {
-				slog.Warn("installed version is no longer available, installing the latest instead", "addon", a.Label, "installed-version", a.InstalledVersion, "version", release.Version)
-			}
-			if err := install_release(app, id, a, release); err != nil {
-				err_list = append(err_list, fmt.Errorf("%s: %w", a.Label, err))
-			}
-		}()
+		a, err := addon_by_id(app, id)
+		if err != nil || !re_installable(a) {
+			continue
+		}
+		release, same_version, ok := reinstall_release(a)
+		if !ok {
+			err_list = append(err_list, fmt.Errorf("%s: no release to re-install", a.Label))
+			continue
+		}
+		warning := ""
+		if !same_version {
+			warning = "installed version is no longer available, the latest was installed instead"
+		}
+		ri_list = append(ri_list, release_install{ID: id, Addon: a, Release: release, Warning: warning})
 	}
-	return errors.Join(err_list...)
+	return errors.Join(append(err_list, install_releases(app, "re-installing", ri_list, re_installable))...)
 }
 
 // installs the release `version` of the addon in the result `id`.
@@ -207,7 +310,18 @@ func InstallAddonRelease(app *core.App, id string, version string) error {
 	}
 	for _, su := range addon_releases(a) {
 		if su.Version == version {
-			return install_release(app, id, a, su)
+			ri := release_install{ID: id, Addon: a, Release: su}
+			set_busy(app, id, true)
+			defer set_busy(app, id, false)
+			installing := app.StartJob("installing", 0)
+			defer installing.Finish()
+			job := app.StartItemJob(id, "installing")
+			defer job.Finish()
+			zipfile, err := download_checked(app, *a.AddonsDir, ri.target(), report_progress(job))
+			if err != nil {
+				return err
+			}
+			return install_release(app, ri, zipfile)
 		}
 	}
 	return fmt.Errorf("%s has no release %s for this addons directory", a.Label, version)

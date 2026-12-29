@@ -118,22 +118,6 @@ summary: The info message when pruning zip files should include the number of fi
 ---
 
 ---
-title: Don't create logs directory unless writing to filesystem
-added: 2026-06-07
-effort: low
-tags: strongbox, filesystem
-summary: The logs directory is created eagerly — only create it when log output is actually directed to a file
----
-
----
-title: Audit log levels
-added: 2026-06-07
-effort: medium
-tags: strongbox, logging
-summary: Review all log calls against level semantics — debug: dev only, info: normal usage, warn: eventual attention, error: immediate attention
----
-
----
 title: Context menu should not offer to re-select current addons dir
 added: 2026-06-07
 effort: low
@@ -315,18 +299,6 @@ summary: When multiple NFO files claim primary, ensure the "last one wins" choic
 ---
 
 ---
-title: Delete corrupt NFO data on read failure
-added: 2026-06-07
-effort: low
-tags: strongbox, data-integrity
-source: strongbox/src/core.go:571
-updated: 2026-12-20
-summary: When .nfo data exists but is unreadable (bad JSON), delete the corrupt file rather than leaving it in place
-
-Strict nfo reading in the security pass makes an addon with an invalid nfo ignored, with every change to it refused, so it is stuck until the file is removed by hand. v7 deleted the file; moving it aside to `.invalid` when the user stops ignoring the addon is an option to investigate.
----
-
----
 title: Revisit expensive column reset on row update
 added: 2026-06-07
 effort: medium
@@ -482,4 +454,12 @@ tags: strongbox, state, concurrency
 summary: Catalogue loading and post-install steps write back state read before slow work, discarding concurrent changes
 
 A star added while the catalogue is being fetched is saved to disk but missing from the UI until the next load. The post-install step has the same read-then-write-back pattern that addon reconciliation had before the code review fixes.
+---
+
+---
+title: Revisit the symbols for ignored and pinned addons
+added: 2026-12-28
+effort: low
+tags: strongbox, gui, ux
+summary: The status column marks these addons with tiny circles that are not clear. A symbol must be obvious at a glance, never obscure
 ---

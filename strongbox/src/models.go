@@ -32,8 +32,6 @@ func WOWClassicReleaseDate() time.Time {
 	return time.Date(2019, 8, 26, 0, 0, 0, 0, time.UTC) // "2019-08-26T00:00:00Z"
 }
 
-const DEFAULT_INTERFACE_VERSION = int(100000)
-
 const NFO_FILENAME = ".strongbox.json"
 
 var VCS_DIR_SET = mapset.NewSet(".git", ".svn", ".hg")
@@ -179,6 +177,7 @@ var GAMETRACK_ALIAS_MAP = map[string]GameTrackID{
 // deterministic, unique, IDs for finding strongbox data
 const (
 	ID_SETTINGS       = "strongbox settings"
+	ID_STATS          = "statistics"
 	ID_CATALOGUE      = "strongbox catalogue"
 	ID_USER_CATALOGUE = "strongbox user catalogue"
 
@@ -201,6 +200,7 @@ var (
 	NS_INSTALLED_ADDON = core.NS{Major: "strongbox", Minor: "addon", Type: "installed-addon"} // an addon within an addons-dir
 	NS_TOC             = core.NS{Major: "strongbox", Minor: "addon", Type: "toc"}             // a .toc file within an installed-addon
 
+	NS_STATS    = core.NS{Major: "strongbox", Minor: "stats", Type: "stats"}         // what strongbox has, counted. in no tab
 	NS_SETTINGS = core.NS{Major: "strongbox", Minor: "settings", Type: "preference"} // a mapping of user preferences
 )
 

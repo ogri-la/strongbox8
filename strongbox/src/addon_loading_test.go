@@ -4,6 +4,7 @@ package strongbox
 // clj: `addon_test.clj/group-addons`, `load-installed-addons-*`
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -323,14 +324,11 @@ func Test_LoadAllInstalledAddons__unreadable_toc_skipped(t *testing.T) {
 	assert.NoError(t, os.Chmod(broken, 0o000)) // present but unreadable
 	t.Cleanup(func() { os.Chmod(broken, 0o644) })
 
-	var actual []Addon
-	log := capture_log(func() {
-		var err error
-		actual, err = LoadAllInstalledAddons(ad)
-		assert.NoError(t, err)
-	})
+	actual, issue_list, err := load_addons(ad)
+	assert.NoError(t, err)
 	assert.Equal(t, []string{"EveryAddon"}, addon_labels(actual))
-	assert.Contains(t, log, "level=WARN")
+	log := fmt.Sprint(issue_list)
+	assert.Contains(t, log, "WARN")
 	assert.Contains(t, log, "none of its .toc files can be read")
 	assert.Contains(t, log, "Broken")
 }
@@ -340,7 +338,7 @@ func Test_LoadAllInstalledAddons__dir_without_toc_logged(t *testing.T) {
 	ad := test_addons_dir(t)
 	test_gen_addon(t, ad.Path, test_addon_spec{DirList: []string{"EveryAddon"}})
 	assert.NoError(t, os.MkdirAll(filepath.Join(ad.Path, "NotAnAddon"), 0o755))
-	log := capture_log(func() { LoadAllInstalledAddons(ad) })
+	log := capture_log(func() { addons_dir_results(ad) })
 	assert.Contains(t, log, "level=WARN")
 	assert.Contains(t, log, "NotAnAddon")
 }

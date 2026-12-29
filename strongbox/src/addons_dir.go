@@ -2,9 +2,9 @@ package strongbox
 
 import (
 	"bw/core"
+	"context"
 	"fmt"
 	"log/slog"
-	"net/url"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -70,8 +70,8 @@ func (ad AddonsDir) ItemMap() map[string]string {
 	return map[string]string{
 		"selected":           map[bool]string{true: "true", false: ""}[ad.selected],
 		"available":          map[bool]string{true: "", false: "unavailable"}[ad.available],
-		core.ITEM_FIELD_NAME: ad.Path,                                            // "/path/to/addons/dir"
-		core.ITEM_FIELD_URL:  (&url.URL{Scheme: "file", Path: ad.Path}).String(), // "file:///path/to/addons/dir"
+		core.ITEM_FIELD_NAME: ad.Path,               // "/path/to/addons/dir"
+		core.ITEM_FIELD_URL:  core.FileURL(ad.Path), // "file:///path/to/addons/dir"
 		"GameTrackID":        string(ad.GameTrackID),
 		"Strict":             strconv.FormatBool(ad.Strict),
 	}
@@ -96,7 +96,7 @@ func (ad AddonsDir) ItemHasChildren() core.ITEM_CHILDREN_LOAD {
 func (ad AddonsDir) ItemChildren(app *core.App) []core.Result {
 	result_list, err := addons_dir_results(ad)
 	if err != nil {
-		slog.Error("failed to load addons dir", "addons-dir", ad.Path, "error", err)
+		slog.Error("failed to load addons dir", core.About(ad.Path), "addons-dir", ad.Path, "error", err)
 	}
 	return result_list
 }
@@ -186,13 +186,15 @@ func derive_addons_dir(ad AddonsDir, settings Settings, available func(string) b
 }
 
 // returns the addons dir result `r` holding `ad`, tagged to match: expanded when
-// selected, muted when unavailable.
+// and marked as the one in use when selected, muted when unavailable.
 func tag_addons_dir_result(r core.Result, ad AddonsDir) core.Result {
 	r.Item = ad
 	r.Tags.Remove(core.TAG_SHOW_CHILDREN)
 	r.Tags.Remove(core.TAG_MUTED)
+	r.Tags.Remove(core.TAG_CURRENT)
 	if ad.selected {
 		r.Tags.Add(core.TAG_SHOW_CHILDREN)
+		r.Tags.Add(core.TAG_CURRENT)
 	}
 	if !ad.available {
 		r.Tags.Add(core.TAG_MUTED)
@@ -224,7 +226,7 @@ func settings_into_state(old_state core.State, settings Settings, available func
 			ad, present := ad_idx[item.Path]
 			if !present {
 				removed.Add(r.ID)
-				removed = removed.Union(descendent_ids(old_list, r.ID))
+				removed = removed.Union(core.DescendentIDs(old_list, r.ID))
 				continue
 			}
 			seen.Add(item.Path)
@@ -256,6 +258,7 @@ func settings_into_state(old_state core.State, settings Settings, available func
 		}
 	}
 
+	mark_installed(final_list, settings.Preferences.SelectedAddonsDir)
 	old_state.Root.Item = final_list
 	return old_state
 }
@@ -335,6 +338,49 @@ func RemoveAddonsDir(app *core.App, path PathToDir) {
 	})
 }
 
+// keeps the columns the search tab shows, in order, and how it is sorted, then saves the settings. a
+// column the search tab does not have is ignored.
+func SetSearchColumns(app *core.App, column_list []string, sort_list []SortPreference) {
+	unknown := func(column string) bool { return !slices.Contains(SEARCH_COL_LIST, column) }
+	column_list = slices.DeleteFunc(slices.Clone(column_list), unknown)
+	sort_list = slices.DeleteFunc(slices.Clone(sort_list), func(sort SortPreference) bool { return unknown(sort.Column) })
+	apply_settings(app, func(s Settings) Settings {
+		s.Preferences.SearchColumns = column_list
+		s.Preferences.SearchSortColumns = sort_list
+		return s
+	})
+}
+
+// keeps the columns the installed tab shows, given by key and in order, and how it is sorted, then
+// saves the settings. a key without a name in the settings is ignored.
+func SetInstalledColumns(app *core.App, key_list []string, sort_list []SortPreference) {
+	named := func(key string) bool { return column_name(key) != "" }
+	column_list, sort_columns := []string{}, []SortPreference{}
+	for _, key := range key_list {
+		if named(key) {
+			column_list = append(column_list, column_name(key))
+		}
+	}
+	for _, sort := range sort_list {
+		if named(sort.Column) {
+			sort_columns = append(sort_columns, SortPreference{Column: column_name(sort.Column), Descending: sort.Descending})
+		}
+	}
+	apply_settings(app, func(s Settings) Settings {
+		s.Preferences.SelectedColumns = column_list
+		s.Preferences.SortColumns = sort_columns
+		return s
+	})
+}
+
+// keeps the theme named `name` as the user's choice, then saves the settings.
+func SetGUITheme(app *core.App, name string) {
+	apply_settings(app, func(s Settings) Settings {
+		s.Preferences.SelectedGUITheme = GUITheme(name)
+		return s
+	})
+}
+
 // sets the game track of the addons dir at `path`, re-evaluates its addons, then saves
 // the settings.
 // returns an error when `game_track` is not supported.
@@ -392,38 +438,26 @@ func tag_addon_result(r core.Result) core.Result {
 }
 
 // returns a result per addon in the addons dir `ad`, each with a stable ID.
+// problems found are logged about the addon directory's result, or the addons dir's.
 // returns an error when the directory cannot be read.
 func addons_dir_results(ad AddonsDir) ([]core.Result, error) {
-	addon_list, err := LoadAllInstalledAddons(ad)
+	addon_list, issue_list, err := load_addons(ad)
 	if err != nil {
 		return []core.Result{}, err
 	}
 	result_list := []core.Result{}
+	id_idx := map[string]string{"": ad.Path} // directory name => result ID
 	for _, a := range addon_list {
-		result_list = append(result_list, addon_result(a))
-	}
-	return result_list, nil
-}
-
-// returns the IDs of every descendent of the result `parent_id` in `result_list`.
-// a map from parent ID to child IDs, so the tree is walked without nested loops.
-func descendent_ids(result_list []core.Result, parent_id string) mapset.Set[string] {
-	children := map[string][]string{}
-	for _, r := range result_list {
-		children[r.ParentID] = append(children[r.ParentID], r.ID)
-	}
-	found := mapset.NewSet[string]()
-	queue := []string{parent_id}
-	for len(queue) > 0 {
-		id := queue[0]
-		queue = queue[1:]
-		for _, child_id := range children[id] {
-			if found.Add(child_id) {
-				queue = append(queue, child_id)
-			}
+		r := addon_result(a)
+		result_list = append(result_list, r)
+		for _, ia := range a.InstalledAddonGroup {
+			id_idx[ia.DirName] = r.ID + "/" + ia.DirName // see `Addon.ItemChildren`
 		}
 	}
-	return found
+	for _, issue := range issue_list {
+		slog.Log(context.Background(), issue.Level, issue.Message, core.About(id_idx[issue.DirName]))
+	}
+	return result_list, nil
 }
 
 // reads the addons dir `ad` from disk and replaces its addons in app state, in a single
@@ -447,20 +481,24 @@ func ReloadAddonsDir(app *core.App, ad AddonsDir) error {
 
 	app.UpdateState(func(old_state core.State) core.State {
 		old_list := old_state.GetResults()
-		known := map[string]Addon{} // result ID => addon as it was
+		known := map[string]core.Result{} // result ID => addon as it was
 		for _, r := range old_list {
-			if a, is_addon := r.Item.(Addon); is_addon {
-				known[r.ID] = a
+			if _, is_addon := r.Item.(Addon); is_addon {
+				known[r.ID] = r
 			}
 		}
 		for i, r := range result_list {
-			if old, present := known[r.ID]; present {
-				a := r.Item.(Addon)
+			if old_result, present := known[r.ID]; present {
+				a, old := r.Item.(Addon), old_result.Item.(Addon)
 				r.Item = MakeAddon(*a.AddonsDir, a.InstalledAddonGroup, a.Primary, a.NFO, old.CatalogueAddon, old.SourceUpdateList)
-				result_list[i] = tag_addon_result(r)
+				r = tag_addon_result(r)
+				if old_result.Tags.Contains(core.TAG_BUSY) {
+					r.Tags.Add(core.TAG_BUSY)
+				}
+				result_list[i] = r
 			}
 		}
-		stale := descendent_ids(old_list, ad.Path)
+		stale := core.DescendentIDs(old_list, ad.Path)
 		new_list := []core.Result{}
 		for _, r := range old_list {
 			if stale.Contains(r.ID) {
@@ -477,4 +515,13 @@ func ReloadAddonsDir(app *core.App, ad AddonsDir) error {
 	}).Wait()
 	mark_installed_in_state(app)
 	return nil
+}
+
+// reloads the addons dir of `a` after `a` was changed, counting messages about `a` from now on:
+// loading it logs whatever is still wrong. a failure is logged, the change was already made.
+func reload_after_change(app *core.App, a Addon) {
+	app.RestartLogCounts(addon_result_id(a.AddonsDir.Path, a))
+	if err := ReloadAddonsDir(app, *a.AddonsDir); err != nil {
+		slog.Warn("failed to reload addons directory", core.About(a.AddonsDir.Path), "addons-dir", a.AddonsDir.Path, "error", err)
+	}
 }

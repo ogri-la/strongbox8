@@ -164,9 +164,9 @@ func (d *recording_downloader) Download(app *core.App, url string, headers map[s
 	return d.inner.Download(app, url, headers, max_size)
 }
 
-func (d *recording_downloader) DownloadFile(app *core.App, url string, output_path string, max_size int64) error {
+func (d *recording_downloader) DownloadFile(app *core.App, url string, output_path string, max_size int64, on_progress http_utils.ProgressFn) error {
 	d.max_map[url] = max_size
-	return d.inner.DownloadFile(app, url, output_path, max_size)
+	return d.inner.DownloadFile(app, url, output_path, max_size, on_progress)
 }
 
 // each kind of request is made with its own maximum.

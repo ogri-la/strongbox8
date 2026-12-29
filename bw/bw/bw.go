@@ -292,6 +292,10 @@ func (bwp *BWProvider) ServiceList() []core.ServiceGroup {
 	return provider()
 }
 
+func (bwp *BWProvider) Tabs() []core.TabParts { return nil }
+
+func (bwp *BWProvider) Status(*core.App) core.StatusText { return core.StatusText{} }
+
 func (bwp *BWProvider) Menu() []core.Menu {
 	return []core.Menu{
 		{Name: "File", MenuItemList: []core.MenuItem{

@@ -42,6 +42,68 @@ func Test_tab_columns(t *testing.T) {
 	}
 }
 
+// the status is shown unless the user has chosen otherwise.
+func Test_installed_columns__status_by_default(t *testing.T) {
+	for _, col := range installed_columns(strongbox.COL_LIST_DEFAULT) {
+		if col.Title == core.COLUMN_STATUS {
+			assert.False(t, col.Hidden)
+			return
+		}
+	}
+	t.Fatal("no status column")
+}
+
+// a star calls services that exist, and a WoW version gives the names of its patches.
+func Test_installed_columns__cells(t *testing.T) {
+	known := []string{}
+	for _, group := range strongbox.Provider(nil).ServiceList() {
+		for _, service := range group.ServiceList {
+			known = append(known, service.ID)
+		}
+	}
+	for _, col := range installed_columns(strongbox.COL_LIST_FAT) {
+		switch col.Title {
+		case "tags":
+			assert.Equal(t, strongbox.TAB_LABEL_SEARCH, col.FilterTab)
+		case "starred":
+			assert.Equal(t, []string{strongbox.SERVICE_ID_STAR_ADDON, strongbox.SERVICE_ID_UNSTAR_ADDON}, col.ServiceIDs)
+			assert.Subset(t, known, col.ServiceIDs)
+		case "game-version":
+			assert.Equal(t, "Midnight", col.TooltipFn(core.Result{Item: strongbox.Addon{GameVersion: "12.0.1"}}))
+			assert.Equal(t, "", col.TooltipFn(core.Result{Item: "not an addon"}))
+		default:
+			assert.Empty(t, col.ServiceIDs, col.Title)
+		}
+	}
+}
+
+// the search tab's columns are those the settings can name, call services that exist, and have the
+// filters strongbox declares.
+func Test_search_columns(t *testing.T) {
+	provider := strongbox.Provider(nil)
+	known := []string{}
+	for _, group := range provider.ServiceList() {
+		for _, service := range group.ServiceList {
+			known = append(known, service.ID)
+		}
+	}
+	titles, clickable := []string{}, []string{}
+	for _, col := range search_columns() {
+		titles = append(titles, col.Title)
+		assert.Subset(t, known, col.ServiceIDs)
+		if len(col.ServiceIDs) > 0 || col.FilterTab != "" {
+			clickable = append(clickable, col.Title)
+		}
+	}
+	assert.Equal(t, strongbox.SEARCH_COL_LIST, titles)
+	assert.Equal(t, []string{"starred", "install", "tags"}, clickable)
+	for _, parts := range provider.Tabs() {
+		for _, filter := range parts.FilterList {
+			assert.Contains(t, titles, filter.Column)
+		}
+	}
+}
+
 // the installed tab's columns keep their widths whichever columns are shown.
 func Test_installed_columns(t *testing.T) {
 	given := []string{"name", "installed-version"}

@@ -4,7 +4,6 @@ import (
 	"bw/core"
 	"fmt"
 	"log/slog"
-	"net/url"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -263,16 +262,16 @@ func coerce_toc_data(kvs map[string]string, file_path PathToFile) TOC {
 		game_track_id = GuessGameTrack(strings.ToLower(matches[2]))
 	}
 
-	toc.URL = (&url.URL{Scheme: "file", Path: file_path}).String() // "file:///path/to/addon/dir/AdiBags/AdiBags_TBC.toc"
-	toc.FileName = file_name                                       // "AdiBags_TBC.toc"
-	toc.DirName = addon_dir                                        // "AdiBags" in "/path/to/addon/dir/Adibags/AdiBags_TBC.toc"
-	toc.FileNameGameTrackID = game_track_id                        // "classic-tbc" guessed from "AdiBags_TBC.toc"
+	toc.URL = core.FileURL(file_path)       // "file:///path/to/addon/dir/AdiBags/AdiBags_TBC.toc"
+	toc.FileName = file_name                // "AdiBags_TBC.toc"
+	toc.DirName = addon_dir                 // "AdiBags" in "/path/to/addon/dir/Adibags/AdiBags_TBC.toc"
+	toc.FileNameGameTrackID = game_track_id // "classic-tbc" guessed from "AdiBags_TBC.toc"
 
 	// ---
 
 	title, has_title := kvs["title"]
 	if !has_title {
-		slog.Warn("addon with no 'Title' value found", "dir-name", toc.DirName, "toc-file", toc.FileName, "kvs", kvs)
+		slog.Debug("addon with no 'Title' value found", "dir-name", toc.DirName, "toc-file", toc.FileName)
 	}
 	toc.Title = title // preserve the original title, even if it's missing
 
@@ -384,29 +383,30 @@ func ParseTOCFile(toc_path PathToFile) (TOC, error) {
 }
 
 // parses every .toc file in the given `addon_path`, keyed by file name.
-// a .toc file that fails to parse is logged and skipped, it does not fail the others.
+// a .toc file that cannot be read is skipped and has an issue, it does not fail the others.
 // returns an error when the directory cannot be read or holds no .toc files.
 // clj: `toc.clj/parse-addon-toc-guard`
-func ParseAllAddonTocFiles(addon_path PathToAddon) (map[FileName]TOC, error) {
+func ParseAllAddonTocFiles(addon_path PathToAddon) (map[FileName]TOC, []Issue, error) {
 	idx := map[FileName]TOC{} // {"EveryAddon.toc": TOC{...}, ...}
 
 	toc_path_list, err := find_toc_files(addon_path)
 	if err != nil {
-		return idx, fmt.Errorf("failed to parse .toc files: %w", err)
+		return idx, nil, fmt.Errorf("failed to parse .toc files: %w", err)
 	}
 
 	if len(toc_path_list) == 0 {
-		return idx, fmt.Errorf("failed to find .toc files: %s", addon_path)
+		return idx, nil, fmt.Errorf("failed to find .toc files: %s", addon_path)
 	}
+	issue_list := []Issue{}
 
 	for _, toc_path := range toc_path_list {
 		toc, err := ParseTOCFile(toc_path)
 		if err != nil {
-			slog.Warn("failed to parse .toc file, skipping", "path", toc_path, "error", err)
+			issue_list = append(issue_list, warn_issue("skipping '%s', it cannot be read: %v", filepath.Base(toc_path), err))
 			continue
 		}
 		idx[toc.FileName] = toc // {"EveryAddon.toc": TOC{...}, ...}
 	}
 
-	return idx, nil
+	return idx, issue_list, nil
 }

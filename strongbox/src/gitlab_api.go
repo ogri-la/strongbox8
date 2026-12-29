@@ -104,15 +104,19 @@ func (g *GitlabAPI) ParseURL(raw_url string) (string, bool) {
 	return source_id, true
 }
 
+func (g *GitlabAPI) WebURL(source_id string) string {
+	return "https://gitlab.com/" + source_id
+}
+
 // returns `release_list` without the links strongbox would use whose `url` or
 // `direct_asset_url` is not on a GitLab host. both are checked: the direct asset URL
 // redirects to the other. links strongbox never uses are kept and not checked.
-func allowed_gitlab_links(source_id string, release_list []gitlab_release) []gitlab_release {
+func allowed_gitlab_links(req ExpandRequest, release_list []gitlab_release) []gitlab_release {
 	out := []gitlab_release{}
 	for _, r := range release_list {
 		r.Assets.Links = slices.DeleteFunc(slices.Clone(r.Assets.Links), func(link gitlab_link) bool {
 			used := !link.External && (link.Name == "release.json" || GITLAB_LINK_TYPES.Contains(link.LinkType))
-			return used && !downloads_allowed(SOURCE_GITLAB, source_id, link.Name, link.URL, link.DirectAssetURL)
+			return used && !downloads_allowed(SOURCE_GITLAB, req, link.Name, link.URL, link.DirectAssetURL)
 		})
 		out = append(out, r)
 	}
@@ -198,7 +202,7 @@ func (g *GitlabAPI) ExpandSummary(app *core.App, req ExpandRequest) ([]SourceUpd
 	if err != nil {
 		return []SourceUpdate{}, err
 	}
-	return keep_allowed_downloads(SOURCE_GITLAB, req.SourceID, process_gitlab_release_list(app, allowed_gitlab_links(req.SourceID, release_list), req.KnownGameTracks)), nil
+	return keep_allowed_downloads(SOURCE_GITLAB, req, process_gitlab_release_list(app, allowed_gitlab_links(req, release_list), req.KnownGameTracks)), nil
 }
 
 // returns the .toc files in the root of the GitLab project `source_id`, file name => blob
@@ -290,7 +294,7 @@ func (g *GitlabAPI) FindAddon(app *core.App, source_id string) (CatalogueAddon, 
 	if err != nil {
 		return CatalogueAddon{}, err
 	}
-	sul := process_gitlab_release_list(app, allowed_gitlab_links(source_id, release_list), game_tracks)
+	sul := process_gitlab_release_list(app, allowed_gitlab_links(ExpandRequest{SourceID: source_id}, release_list), game_tracks)
 	if !has_release_for(sul, sorted_game_tracks(game_tracks)) {
 		return CatalogueAddon{}, fmt.Errorf("%w: gitlab project %s has no release to install", ErrNotFound, source_id)
 	}

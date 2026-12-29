@@ -201,7 +201,7 @@ func TestDownloadFile(t *testing.T) {
 	dest := filepath.Join(dir, "addon.zip")
 	client := &http.Client{Transport: &FileCachingRequest{Dir: filepath.Join(dir, "cache"), Next: DefaultTransport(), Allow: allow_any}}
 
-	err := DownloadFile(client, srv.URL+"/addon.zip", dest, nil, TEST_MAX)
+	err := DownloadFile(client, srv.URL+"/addon.zip", dest, nil, TEST_MAX, nil)
 	assert.NoError(t, err)
 
 	actual, _ := os.ReadFile(dest)
@@ -217,7 +217,7 @@ func TestDownloadFile__not_found_creates_nothing(t *testing.T) {
 	dir := t.TempDir()
 	dest := filepath.Join(dir, "addon.zip")
 
-	err := DownloadFile(&http.Client{}, srv.URL+"/addon.zip", dest, nil, TEST_MAX)
+	err := DownloadFile(&http.Client{}, srv.URL+"/addon.zip", dest, nil, TEST_MAX, nil)
 	assert.Error(t, err)
 	entries, _ := os.ReadDir(dir)
 	assert.Empty(t, entries)
@@ -236,7 +236,7 @@ func TestDownloadFile__failure_preserves_existing(t *testing.T) {
 	dest := filepath.Join(dir, "catalogue.json")
 	os.WriteFile(dest, []byte("previous"), 0o644)
 
-	err := DownloadFile(&http.Client{}, srv.URL+"/catalogue.json", dest, nil, TEST_MAX)
+	err := DownloadFile(&http.Client{}, srv.URL+"/catalogue.json", dest, nil, TEST_MAX, nil)
 	assert.Error(t, err)
 	actual, _ := os.ReadFile(dest)
 	assert.Equal(t, "previous", string(actual))

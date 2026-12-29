@@ -23,6 +23,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/visualfc/atk/tk"
@@ -35,7 +36,7 @@ import (
 // development tools, tests, and tablelist's demos and documentation are not embedded.
 //
 //go:embed tcl-tk/tablelist7.6/*.tcl tcl-tk/tablelist7.6/scripts tcl-tk/tablelist7.6/COPYRIGHT.txt
-//go:embed tcl-tk/tablelist-patches tcl-tk/ttk-themes
+//go:embed tcl-tk/tablelist-patches tcl-tk/bw-widgets tcl-tk/ttk-themes
 var TCLTK_FS embed.FS
 
 // ---
@@ -55,15 +56,13 @@ const (
 var NS_KEYVAL = core.MakeNS("bw", "ui", "keyval")
 var NS_VIEW = core.MakeNS("bw", "ui", "view")
 
-var KV_GUI_ROW_MARKED_COLOUR = "bw.gui.row-marked-colour"
-var GUI_ROW_MARKED_COLOUR = "#FAEBD7"
-
 // ---
 
 // a row to be inserted into a Tablelist
 // note: gui.Row is specific to the gui for now and not general purpose
 type Row struct {
 	Row      map[string]string `json:"row"`
+	Sort     map[string]string `json:"-"` // column title => the text to sort the cell by, see `core.SortableItem`
 	Children []Row             `json:"children"`
 }
 
@@ -73,16 +72,25 @@ type Window struct {
 	*tk.Window
 	theme_editor_frame *tk.Frame
 	tabber             *tk.Notebook
-	status_bar         *tk.Label
+	status_bar         *tk.Label // the running jobs, or what providers say
+	newer_version      *tk.Label // "version 8.1.0 is available". opens its web page when clicked
+	log_count          *tk.Label // "2 warnings". opens the log when clicked
 }
 
-// returns the status bar text for the running `job_list`: "idle", or each job's name and
-// progress, "checking for updates (4/10)".
-func status_text(job_list []core.JobInfo) string {
-	if len(job_list) == 0 {
-		return "idle"
-	}
+// returns the status bar text for the running `job_list`: each job's name and progress, "checking for
+// updates (4/10)". a job about one result is shown on its row instead. when there are none it is what
+// providers say, `status_list`, or "idle".
+func status_text(job_list []core.JobInfo, status_list []core.StatusText) string {
+	job_list = slices.DeleteFunc(slices.Clone(job_list), func(job core.JobInfo) bool { return job.ItemID != "" })
 	bits := []string{}
+	if len(job_list) == 0 {
+		for _, status := range status_list {
+			bits = append(bits, status.Text)
+		}
+		if len(bits) == 0 {
+			return "idle"
+		}
+	}
 	for _, job := range job_list {
 		switch {
 		case job.Total > 0:
@@ -131,6 +139,18 @@ func new_gui_tablelist(parent tk.Widget) *GUITablelist {
 	widj.SetSelectMode(tk.TABLELIST_SELECT_MODE_EXTENDED) // click+drag to select
 	widj.MovableColumns(true)                             // draggable columns
 
+	// a table otherwise loses its selection, without an event, when another widget gets one.
+	// `SetNativeAttribute` ignores this option.
+	// unsafe: the script holds a widget id.
+	if err := tk.MainInterp().UnsafeEval(widj.Tablelist.Id() + " configure -exportselection 0"); err != nil {
+		slog.Error("failed to keep the table's selection to itself", "error", err)
+	}
+
+	// unsafe: the script holds a widget id.
+	if err := tk.MainInterp().UnsafeEval("::bw::theme::style_table " + widj.Tablelist.Id()); err != nil {
+		slog.Error("failed to style a table", "error", err)
+	}
+
 	// one callback dispatching to many allows individual callbacks to be toggled,
 	// which matters because 'CollapseAll' fires once per row that has children.
 	// the expand/collapse virtual events are generated on the tablelist widget itself,
@@ -165,6 +185,13 @@ type GUITab struct {
 	details_widj *DetailsWidj   // sidepanel, right pane, hidden by default
 	GUIForm      *GUIForm       // the currently open form, if any
 
+	properties      *properties_view // Properties, when it is what the sidepanel shows
+	properties_open bool             // Properties is open, though a form may be in front of it
+	properties_id   string           // the result Properties is for. empty when no single row is selected
+
+	// paths of the values expanded in Properties, see `raw_path`. kept from one item to the next
+	properties_expanded mapset.Set[string]
+
 	title                string                       // name of tab
 	filter               func(core.Result) bool       // results in table are filtered by this
 	column_list          []UIColumn                   // available columns and their properties for this tab
@@ -175,10 +202,39 @@ type GUITab struct {
 	expanded_rows        mapset.Set[string]           // 'open' rows
 	placeholder_rows     map[string]string            // result ID => full key of its placeholder child row
 	search_fn            SearchFilter                 // if set, the search box on this tab uses this fn to decide which rows to show
+	search_bar           *tk.PackLayout               // holds the search box
 	search_entry         *tk.Entry                    // search box widget, kept so `SetSearchFilter` can enable it
 	row_cells            map[string]map[string]string // full key => the cells of the row, column title => value. what the search fn sees
 	hidden_rows          mapset.Set[string]           // full keys of the rows the search has hidden
+	sortable_titles      mapset.Set[string]           // titles of the columns whose cells may hold a sort value, see `cell_value`
 	search_generation    uint64                       // bumped per search, so a search overtaken by a newer one is dropped
+
+	offered      []string          // titles of the columns the tab declared, in the order declared
+	preset_list  []ColumnPreset    // offered in the column menu
+	on_layout    func(TableLayout) // told of the user's changes. nil when the columns are not the user's to choose
+	known_layout TableLayout       // the layout last given or told
+	row_batch    map[string]int    // full key => the number of the batch it was inserted in, see `insertion_order`
+	batch_count  int               // batches inserted
+	needs_sort   bool              // the table is sorted and a row was added or changed since
+	sort_queued  bool              // the table is to be sorted again and has not been yet
+	sort_after   time.Time         // when the table can next be sorted again
+
+	button_list         []*service_button // beside the search box, see `AddTabParts`
+	empty_message       *tk.Label         // shown over the table while it has no rows
+	empty_message_shown bool
+	bold_rows           mapset.Set[string] // full keys of the rows in bold
+	styled_rows         mapset.Set[string] // full keys of the rows with a colour of their own
+
+	status_fn    func(core.Result) ([]core.StatusMark, bool) // see `SetStatus`
+	row_statuses map[string]row_status                       // result ID => what `status_fn` said
+	bars         mapset.Set[string]                          // IDs of the results with a progress bar
+
+	filter_list      []*tab_filter // see `AddTabParts`
+	clear_button     *tk.Button    // nil when the tab has no filters
+	changed_rows     []string      // full keys of the rows added or changed since the last search
+	searching        bool          // a search is running off the Tk thread
+	no_match_message string        // shown over the table while no row matches
+	no_rows_message  string        // shown over the table while it has no rows
 }
 
 // returns true when the row for `result_id` currently has a placeholder child row.
@@ -225,6 +281,7 @@ func (tab *GUITab) RowOption(result_id string, option string) string {
 
 // returns the text in the column titled `column` of the row of the result `result_id`.
 // returns "" when the result has no row in this tab or there is no such column.
+// a sort value is not included.
 // must be called on the Tk thread.
 func (tab *GUITab) RowCell(result_id string, column string) string {
 	fkey, present := tab.ItemFkeyIndex[result_id]
@@ -238,10 +295,44 @@ func (tab *GUITab) RowCell(result_id string, column string) string {
 				slog.Error("failed to read cell", "id", result_id, "column", column, "error", err)
 				return ""
 			}
+			if tab.sortable_titles.Contains(column) {
+				return cell_text(out)
+			}
 			return out
 		}
 	}
 	return ""
+}
+
+// sorts the rows of this tab by the column titled `title`, lowest first.
+// must be called on the Tk thread.
+func (tab *GUITab) SortByColumn(title string) error {
+	tree := tab.table_widj.Tablelist
+	// unsafe: the script holds a widget id and a column number.
+	err := tk.MainInterp().UnsafeEval(fmt.Sprintf("%s sortbycolumn %d -increasing", tree.Id(), slices.Index(known_columns(tree), title)))
+	tab.known_layout = tab.layout()
+	return err
+}
+
+// returns the text shown in the column titled `title` for each top-level row, top to bottom.
+// must be called on the Tk thread.
+func (tab *GUITab) ColumnText(title string) ([]string, error) {
+	tree := tab.table_widj.Tablelist
+	key_list, err := tree.ChildKeys("root")
+	if err != nil {
+		return nil, err
+	}
+	idx := slices.Index(known_columns(tree), title)
+	text_list := []string{}
+	for _, key := range key_list {
+		// unsafe: the script holds a widget id, a row key made by tablelist and a column number.
+		text, err := tk.MainInterp().UnsafeEvalAsString(fmt.Sprintf("lindex [%[1]s getformattedcells %[2]s,%[3]d %[2]s,%[3]d] 0", tree.Id(), key, idx))
+		if err != nil {
+			return nil, err
+		}
+		text_list = append(text_list, text)
+	}
+	return text_list, nil
 }
 
 // returns the list of known columns.
@@ -398,29 +489,35 @@ func highlight_row(tab *GUITab, index_list []string, colour string) {
 	}
 }
 
-// foreground colours for rows tagged busy or muted.
-const (
-	GUI_ROW_BUSY_FOREGROUND  = "#1f5f9f"
-	GUI_ROW_MUTED_FOREGROUND = "#8a8a8a"
-)
+// the name of the font of rows tagged `core.TAG_CURRENT`: a table's font, in bold.
+const GUI_FONT_BOLD = "BWBoldFont"
 
 // returns the tablelist row options for a result with the given `tags`.
-// every option is always set, an empty value restoring the default, so a tag being
-// removed also removes its style.
+// the colours are always set, an empty value restoring the default, so a tag being removed also
+// removes its colour. the font is only set for a row in bold.
 // busy wins over muted: what is happening now matters more than how a row is treated.
-func row_style(tags mapset.Set[core.Tag], marked_colour string) map[string]string {
+func row_style(tags mapset.Set[core.Tag], theme Theme) map[string]string {
 	style := map[string]string{"background": "", "foreground": ""}
 	if tags == nil {
 		return style
 	}
 	if tags.Contains(core.TAG_HAS_UPDATE) {
-		style["background"] = marked_colour
+		style["background"] = theme.colours[colour_row_updated]
 	}
 	if tags.Contains(core.TAG_MUTED) {
-		style["foreground"] = GUI_ROW_MUTED_FOREGROUND
+		style["foreground"] = theme.colours[colour_row_muted]
+	}
+	if tags.Contains(core.TAG_WARNING) {
+		style["foreground"] = theme.colours[colour_row_warning]
+	}
+	if tags.Contains(core.TAG_ERROR) {
+		style["foreground"] = theme.colours[colour_row_error]
 	}
 	if tags.Contains(core.TAG_BUSY) {
-		style["foreground"] = GUI_ROW_BUSY_FOREGROUND
+		style["foreground"] = theme.colours[colour_row_busy]
+	}
+	if tags.Contains(core.TAG_CURRENT) {
+		style["font"] = GUI_FONT_BOLD
 	}
 	return style
 }
@@ -428,13 +525,22 @@ func row_style(tags mapset.Set[core.Tag], marked_colour string) map[string]strin
 // styles the row `full_key` from the tags of `result`.
 // must be called on the Tk thread.
 func style_row(tab *GUITab, full_key string, result core.Result) {
-	marked_colour := tab.gui.App().State().GetKeyVal(KV_GUI_ROW_MARKED_COLOUR)
-	if marked_colour == "" {
-		marked_colour = GUI_ROW_MARKED_COLOUR
+	style := row_style(result.Tags, tab.gui.theme)
+	// a font is slow to set, so it is only cleared from a row that has one
+	if style["font"] != "" {
+		tab.bold_rows.Add(full_key)
+	} else if tab.bold_rows.Contains(full_key) {
+		tab.bold_rows.Remove(full_key)
+		style["font"] = ""
 	}
-	err := tab.table_widj.RowConfigure(full_key, row_style(result.Tags, marked_colour))
+	if style["background"] != "" || style["foreground"] != "" {
+		tab.styled_rows.Add(full_key)
+	} else {
+		tab.styled_rows.Remove(full_key)
+	}
+	err := tab.table_widj.RowConfigure(full_key, style)
 	if err != nil {
-		slog.Error("styling row", "row", full_key, "error", err)
+		tab.draw_error("failed to style row", "row", full_key, "error", err)
 	}
 }
 
@@ -446,18 +552,6 @@ func (tab *GUITab) HighlightManyRows(index_list []string, colour string) {
 
 func (tab *GUITab) HighlightRow(index string, colour string) {
 	tab.HighlightManyRows([]string{index}, colour)
-}
-
-// highlights all rows in `index_list` with the app's configured 'marked' colour.
-// falls back to a default colour, with a warning, when the app has none set.
-func (tab *GUITab) MarkRows(index_list []string) {
-	val := tab.gui.App().State().GetKeyVal(KV_GUI_ROW_MARKED_COLOUR)
-	if val == "" {
-		// todo: consider putting KV_GUI_ROW_MARKED_COLOUR into kvstore on app start and making this a panic
-		slog.Warn("keyval missing, using default", "keyval", KV_GUI_ROW_MARKED_COLOUR, "default", GUI_ROW_MARKED_COLOUR)
-		val = GUI_ROW_MARKED_COLOUR
-	}
-	tab.HighlightManyRows(index_list, val)
 }
 
 // installs `fn` as this tab's search callback and enables its search box.
@@ -525,48 +619,59 @@ func apply_hidden(tab *GUITab, to_hide []string, to_show []string) {
 	}
 	to_hide, to_show = present(to_hide), present(to_show)
 	if err := set_hidden(tab, to_hide, to_show); err != nil {
-		slog.Error("search row hide failed", "error", err)
+		tab.draw_error("failed to hide rows", "error", err)
 		return
 	}
 	tab.hidden_rows.Append(to_hide...)
 	tab.hidden_rows.RemoveAll(to_show...)
+	tab.gui.queue_update_buttons() // a hidden row is not acted on
 }
 
-// shows the rows matched by this tab's search fn for `text` and hides the rest, now.
+// shows the rows matched by this tab's filters, and its search fn for `text`, and hides the rest, now.
 // only rows whose hidden state changes are touched.
-// does nothing when the tab has no search fn.
+// does nothing when the tab has neither.
 // must be called on the Tk thread. `Search` does the same without blocking it.
 func (tab *GUITab) ApplySearchFilter(text string) {
-	if tab.search_fn == nil {
+	fn := tab.row_filter()
+	if fn == nil {
 		return
 	}
 	tab.search_generation++ // a search in flight is overtaken
-	to_hide, to_show := hide_delta(tab.hidden_rows, rows_to_hide(tab.row_cells, tab.search_fn, text))
+	tab.searching = false
+	tab.changed_rows = nil
+	to_hide, to_show := hide_delta(tab.hidden_rows, rows_to_hide(tab.row_cells, fn, text))
 	apply_hidden(tab, to_hide, to_show)
+	tab.draw_clear()
+	tab.draw_empty_message()
 }
 
-// shows the rows matched by this tab's search fn for `text` and hides the rest.
-// the search fn runs off the Tk thread over a snapshot of the rows, so typing stays
+// shows the rows matched by this tab's filters, and its search fn for `text`, and hides the rest.
+// the search runs off the Tk thread over a snapshot of the rows, so typing stays
 // responsive; only the rows whose hidden state changes come back to the Tk thread, in
 // one call. a search overtaken by a newer one is dropped.
 // must be called on the Tk thread.
 func (tab *GUITab) Search(text string) {
-	if tab.search_fn == nil {
+	fn := tab.row_filter()
+	if fn == nil {
 		return
 	}
+	tab.searching = true
+	tab.changed_rows = nil
+	tab.draw_clear()
 	tab.search_generation++
 	generation := tab.search_generation
 	// the inner maps are never changed once made, so the outer map is all to copy
 	snapshot := maps.Clone(tab.row_cells)
-	fn := tab.search_fn
 	go func() {
 		wanted := rows_to_hide(snapshot, fn, text)
 		tk.Async(func() {
 			if generation != tab.search_generation {
 				return
 			}
+			tab.searching = false
 			to_hide, to_show := hide_delta(tab.hidden_rows, wanted)
 			apply_hidden(tab, to_hide, to_show)
+			tab.draw_empty_message()
 		})
 	}()
 }
@@ -668,6 +773,7 @@ func apply_column_layout(tab *GUITab) {
 	if err := tree.TreeColumn(tree_col); err != nil {
 		slog.Error("failed to set the tree column", "error", err)
 	}
+	tab.raise_empty_message()
 }
 
 // declares the columns of this tab, replacing whatever was declared before.
@@ -696,8 +802,10 @@ func (tab *GUITab) SetColumnAttrs(column_list []UIColumn) {
 			}
 			tab.declared_titles.Add(col.Title)
 		}
-		tab.column_list = column_list
+		tab.column_list = slices.Clone(column_list)
+		tab.offered = column_titles(column_list)
 		apply_column_layout(tab)
+		tab.known_layout = tab.layout()
 	})
 }
 
@@ -846,9 +954,10 @@ func build_provider_services_menu(gui *GUIUI) []core.MenuItem {
 	for _, service := range gui.App().FunctionList() {
 		ret = append(ret, core.MenuItem{
 			Name: service.Label,
-			Fn: func(app *core.App) {
-				initial_data := []core.KeyVal{}
-				gui.current_tab().OpenForm(service, initial_data)
+			Fn: func(*core.App) {
+				// opening a form waits for the Tk thread, so it leaves it first
+				tab := gui.current_tab()
+				go tab.OpenForm(service, nil)
 			},
 		})
 	}
@@ -885,107 +994,73 @@ func about_text(state *core.State) (string, string) {
 	return title, message
 }
 
-// builds the menu bar from the app's menus, merged with the GUI's own entries.
-// must be called on the Tk thread.
-func build_menu(gui *GUIUI, parent tk.Widget) *tk.Menu {
-	pre_menu_data := []core.Menu{
-		{Name: "File"},
-		{Name: "Edit"},
-		{Name: "View"},
-		{Name: "Provider Services", MenuItemList: build_provider_services_menu(gui)},
+// divides a cell's sort value from the text it shows. a control character, so it is
+// unlikely to be in either.
+const SORT_VALUE_SEPARATOR = "\x1f"
+
+// returns what a table cell showing `text` holds. in a `sortable` column that is the sort
+// value, the separator, then the text: tablelist sorts the whole and shows the text, see
+// `mark_sortable_columns`. without a `sort_value` the text is sorted.
+func cell_value(text string, sort_value string, sortable bool) string {
+	if !sortable {
+		return text
 	}
-
-	post_menu_data := []core.Menu{
-		{Name: "File", MenuItemList: []core.MenuItem{
-			core.MENU_SEP,
-			{Name: "Quit", Fn: func(_ *core.App) { gui.Stop() }},
-		}},
-		{Name: "Edit", MenuItemList: build_edit_menu()},
-		{Name: "Help", MenuItemList: []core.MenuItem{
-			//{Name: "Debug", Fn: func() { fmt.Println(tk.MainInterp().EvalAsStringList(`wtree::wtree`)) }},
-			{Name: "About", Fn: func(_ *core.App) {
-				title, message := about_text(gui.App().State())
-				tk.MessageBox(parent, title, title, message, "ok", tk.MessageBoxIconInfo, tk.MessageBoxTypeOk)
-			}},
-		}},
+	if sort_value == "" {
+		if !strings.Contains(text, SORT_VALUE_SEPARATOR) {
+			return text
+		}
+		sort_value = text
 	}
+	return strings.ReplaceAll(sort_value, SORT_VALUE_SEPARATOR, "") + SORT_VALUE_SEPARATOR + text // "0023\x1f23"
+}
 
-	// 'sandwich' the provider menu between the default menu structure (File, Edit, View, etc),
-	// and the items that should appear at the end of the menus ('Help', 'File->Quit', etc)
-	final_menu := core.MergeMenus(pre_menu_data, gui.App().Menu)
-	final_menu = core.MergeMenus(final_menu, post_menu_data)
+// returns the text shown by a cell of a sortable column holding `value`, see `cell_value`.
+func cell_text(value string) string {
+	if _, text, found := strings.Cut(value, SORT_VALUE_SEPARATOR); found {
+		return text
+	}
+	return value
+}
 
-	menu_bar := tk.NewMenu(parent)
-	for _, menu := range final_menu {
-		submenu := menu_bar.AddNewSubMenu(menu.Name)
-		submenu.SetTearoff(false)
+// returns what the cells of `row` hold, one per column in `col_list`.
+func row_values(row Row, col_list []UIColumn, sortable mapset.Set[string]) []string {
+	value_list := []string{}
+	for _, col := range col_list {
+		value_list = append(value_list, cell_value(row.Row[col.Title], row.Sort[col.Title], sortable.Contains(col.Title)))
+	}
+	return value_list
+}
 
-		// entry index => service, for re-evaluating which entries apply when the menu opens
-		service_entries := map[int]core.Service{}
-
-		for entry_idx, submenu_item := range menu.MenuItemList {
-			if submenu_item.Name == core.MENU_SEP.Name {
-				// add a separator instead
-				submenu.AddSeparator()
+// prepares the columns that `row_list` has sort values for, so their cells show their text
+// alone. only these columns are changed, as tablelist then formats each of their cells.
+// must be called on the Tk thread, before the rows are put in the table.
+func mark_sortable_columns(tab *GUITab, row_list []Row) {
+	title_set := mapset.NewSet[string]()
+	for _, row := range row_list {
+		for title := range row.Sort {
+			title_set.Add(title)
+		}
+	}
+	tree := tab.table_widj.Tablelist
+	for _, title := range title_set.Difference(tab.sortable_titles).ToSlice() {
+		idx := core.IntToString(slices.Index(known_columns(tree), title))
+		if err := tree.ColumnConfigure(idx, tk.WidgetAttr{Key: "formatcommand", Value: "::bw::tablelist::cell_text"}); err != nil {
+			tab.draw_error("failed to prepare column for sorting", "column", title, "error", err)
+			continue
+		}
+		tab.sortable_titles.Add(title)
+		// rows already in the table hold their text alone
+		for fkey, cells := range tab.row_cells {
+			text := cells[title]
+			value := cell_value(text, "", true)
+			if value == text {
 				continue
 			}
-
-			if submenu_item.ServiceID != "" {
-				service, err := gui.App().FindService(submenu_item.ServiceID)
-				if err != nil {
-					slog.Error("service with ID not found for submenu", "service-id", submenu_item.ServiceID, "submenu-name", submenu_item.Name)
-					panic("programing error")
-				}
-				if service.Fn == nil {
-					slog.Warn("menu item bound to a service without a callable, not shown", "service-id", service.ID)
-					submenu.AddSeparator() // keeps entry indices aligned with the item list
-					continue
-				}
-				service_entries[entry_idx] = service
-
-				submenu_item_action := tk.NewAction(submenu_item.Name)
-				submenu_item_action.OnCommand(func() {
-					// menu commands run on the Tk thread: the current tab must be read
-					// here, but opening the service's form synchronises with the Tk
-					// thread and deadlocks unless it leaves it first.
-					if !service.NeedsInput() {
-						gui.ConfirmAndRunService(service, core.NewServiceFnArgs(), nil)
-						return
-					}
-					tab := gui.current_tab()
-					go tab.OpenForm(service, nil)
-				})
-				submenu.AddAction(submenu_item_action)
-
-			} else {
-				// just call the callable
-				submenu_item_action := tk.NewAction(submenu_item.Name)
-				submenu_item_action.OnCommand(func() {
-					submenu_item.Fn(gui.App())
-				})
-				submenu.AddAction(submenu_item_action)
-			}
-		}
-
-		if len(service_entries) > 0 {
-			// re-evaluated each time the menu opens, so entries follow app state without
-			// rebuilding the menu.
-			err := submenu.OnPostCommand(func() {
-				for idx, service := range service_entries {
-					state := "normal"
-					if !service.IsApplicable(gui.App(), nil) {
-						state = "disabled"
-					}
-					submenu.SetEntryState(idx, state)
-				}
-			})
-			if err != nil {
-				slog.Error("failed to create menu post command", "menu", menu.Name, "error", err)
+			if err := tree.CellConfigure(fkey+","+idx, map[string]string{"text": value}); err != nil {
+				tab.draw_error("failed to prepare cell for sorting", "column", title, "error", err)
 			}
 		}
 	}
-
-	return menu_bar
 }
 
 // inserts `row_list` into `tree` and returns the number of rows inserted.
@@ -996,11 +1071,12 @@ func build_menu(gui *GUIUI, parent tk.Widget) *tk.Menu {
 // Parameters:
 //   - parent: the parent to insert under. "-1" means the invisible root, so the rows
 //     appear top-level. any other value is the index of the parent row.
+//   - sortable: titles of the columns whose cells may hold a sort value.
 //   - cidx: where among the parent's children to insert. 0 inserts at the beginning, and
 //     a value equal to the parent's child count inserts at the end.
 //
 // - https://www.nemethi.de/tablelist/tablelistWidget.html#insertchildlist
-func _insert_treeview_items(tree *tk.Tablelist, parent string, cidx int, row_list []Row, col_list []UIColumn, item_idx map[string]string, fkey_idx map[string]string) int {
+func _insert_treeview_items(tree *tk.Tablelist, parent string, cidx int, row_list []Row, col_list []UIColumn, sortable mapset.Set[string], item_idx map[string]string, fkey_idx map[string]string) int {
 
 	if len(row_list) == 0 {
 		panic("row list is empty")
@@ -1019,16 +1095,7 @@ func _insert_treeview_items(tree *tk.Tablelist, parent string, cidx int, row_lis
 
 	parent_list := [][]string{}
 	for _, row := range row_list {
-		single_row := []string{}
-		for _, col := range col_list {
-			val, present := row.Row[col.Title]
-			if !present {
-				single_row = append(single_row, "")
-			} else {
-				single_row = append(single_row, val)
-			}
-		}
-		parent_list = append(parent_list, single_row)
+		parent_list = append(parent_list, row_values(row, col_list, sortable))
 	}
 
 	// insert the parents
@@ -1097,6 +1164,15 @@ func build_treeview_row(result_list []core.Result, col_list []UIColumn) ([]Row, 
 					//if val == core.ITEM_LOOKUP_VALUE {
 					//	row.Row[col] = item.ItemValueLookup(col, gui)
 					//}
+				}
+			}
+
+			if sortable, ok := result.Item.(core.SortableItem); ok {
+				row.Sort = map[string]string{}
+				for col, val := range sortable.ItemSortMap() {
+					if val != "" && col_idx.Contains(col) {
+						row.Sort[col] = val
+					}
 				}
 			}
 		}
@@ -1191,6 +1267,57 @@ func MakeSearchBar(gui *GUIUI, parent tk.Widget) (*tk.PackLayout, *tk.Entry) {
 	return layout, entry
 }
 
+// returns the menu for the `selected` rows of `tab`: the services offered for them, then what every
+// row has.
+// must be called on the Tk thread.
+func (tab *GUITab) context_menu(selected []core.Result) *tk.Menu {
+	gui := tab.gui
+	context_menu := tk.NewMenu(tab.table_widj.Tablelist)
+	context_menu.SetTearoff(false)
+
+	// each group of selected items of the same type gets a header, followed by the
+	// services offered for it. services that do not apply right now are disabled.
+	group_list := core.SelectionGroups(gui.App().TypeMap, gui.App(), selected)
+	has_services := len(group_list) > 0
+	for _, group := range group_list {
+		header := tk.NewAction(fmt.Sprintf("%v (%v items)", group.Type, len(group.Items))) // "bw.File (2 items)"
+		context_menu.AddActionWithState(header, "disabled")
+
+		for _, ss := range group.ServiceList {
+			service := ss.Service
+			items := group.Items
+			action := tk.NewAction(service.Label)
+			action.OnCommand(func() {
+				gui.InvokeSelectionService(service, items)
+			})
+			state := "normal"
+			if !ss.Enabled {
+				state = "disabled"
+			}
+			context_menu.AddActionWithState(action, state)
+		}
+	}
+
+	if has_services {
+		context_menu.AddSeparator()
+	}
+
+	log_action := tk.NewAction("Show log")
+	log_action.OnCommand(func() {
+		gui.ShowLog(selected)
+	})
+	context_menu.AddAction(log_action)
+
+	props_action := tk.NewAction("Properties")
+	props_state := "disabled"
+	if len(selected) == 1 {
+		props_state = "normal"
+		props_action.OnCommand(func() { tab.OpenProperties(selected[0].ID) })
+	}
+	context_menu.AddActionWithState(props_action, props_state)
+	return context_menu
+}
+
 func AddTab(gui *GUIUI, title string, viewfn core.ViewFilter) {
 
 	/*
@@ -1221,9 +1348,8 @@ func AddTab(gui *GUIUI, title string, viewfn core.ViewFilter) {
 	table_id := table_widj.Id()
 	gui.widget_ref[table_id] = table_widj
 
-	d_widj := details_widj(gui, paned, func() {
-		paned.HidePane(1, true)
-	}, nil)
+	var tab *GUITab
+	d_widj := details_widj(gui, paned, func() { tab.close_details() }, nil)
 
 	paned.AddWidget(table_widj, &tk.WidgetAttr{Key: "minsize", Value: "50p"}, &tk.WidgetAttr{Key: "stretch", Value: "always"})
 
@@ -1234,12 +1360,13 @@ func AddTab(gui *GUIUI, title string, viewfn core.ViewFilter) {
 
 	gui.mw.tabber.AddTab(tab_body, title)
 
-	tab := &GUITab{
+	tab = &GUITab{
 		gui:              gui,
 		tab_body:         tab_body,
 		paned:            paned,
 		table_widj:       table_widj,
 		details_widj:     d_widj,
+		search_bar:       search_bar,
 		search_entry:     search_entry,
 		title:            title,
 		filter:           viewfn,
@@ -1249,7 +1376,16 @@ func AddTab(gui *GUIUI, title string, viewfn core.ViewFilter) {
 		declared_titles:  mapset.NewSet[string](),
 		placeholder_rows: map[string]string{},
 		row_cells:        map[string]map[string]string{},
+		row_batch:        map[string]int{},
+		empty_message:    tk.NewLabel(table_widj.Tablelist, ""), // in the table, which is painted off screen and copied over what is beside it
+		bold_rows:        mapset.NewSet[string](),
+		styled_rows:      mapset.NewSet[string](),
+		row_statuses:     map[string]row_status{},
+		bars:             mapset.NewSet[string](),
+		sortable_titles:  mapset.NewSet[string](),
 		hidden_rows:      mapset.NewSet[string](),
+
+		properties_expanded: mapset.NewSet[string](),
 	}
 	gui.TabList = append(gui.TabList, tab)
 	gui.tab_idx[title] = tab_body.Id()
@@ -1295,6 +1431,14 @@ func AddTab(gui *GUIUI, title string, viewfn core.ViewFilter) {
 
 	// ---
 
+	// generated on the table itself, not its body, see `new_gui_tablelist`
+	tk.BindEvent(table_widj.Tablelist.Id(), "<<TablelistSelect>>", func(*tk.Event) {
+		tab.follow_selection()
+		gui.queue_update_buttons()
+	})
+	tab.bind_headings()
+	tab.bind_cells()
+
 	// right clicking a tablelist row.
 	err := table_widj.BindEvent("<ButtonRelease-3>", func(e *tk.Event) {
 
@@ -1323,9 +1467,9 @@ func AddTab(gui *GUIUI, title string, viewfn core.ViewFilter) {
 			idstr := core.IntToString(id)
 			fkey := widj.GetFullKeys2(idstr)
 
-			item_id := tab.FkeyItemIndex[fkey]
-			result := gui.App().GetResult(item_id)
-			res_list = append(res_list, result)
+			if result := gui.row_result(tab.FkeyItemIndex[fkey]); result != nil {
+				res_list = append(res_list, result)
+			}
 		}
 
 		selected := make([]core.Result, len(res_list))
@@ -1333,43 +1477,7 @@ func AddTab(gui *GUIUI, title string, viewfn core.ViewFilter) {
 			selected[i] = *r
 		}
 
-		context_menu := tk.NewMenu(widj.Tablelist)
-		context_menu.SetTearoff(false)
-
-		// each group of selected items of the same type gets a header, followed by the
-		// services offered for it. services that do not apply right now are disabled.
-		group_list := core.SelectionGroups(gui.App().TypeMap, gui.App(), selected)
-		has_services := len(group_list) > 0
-		for _, group := range group_list {
-			header := tk.NewAction(fmt.Sprintf("%v (%v items)", group.Type, len(group.Items))) // "bw.File (2 items)"
-			context_menu.AddActionWithState(header, "disabled")
-
-			for _, ss := range group.ServiceList {
-				service := ss.Service
-				items := group.Items
-				action := tk.NewAction(service.Label)
-				action.OnCommand(func() {
-					gui.InvokeSelectionService(service, items)
-				})
-				state := "normal"
-				if !ss.Enabled {
-					state = "disabled"
-				}
-				context_menu.AddActionWithState(action, state)
-			}
-		}
-
-		if has_services {
-			context_menu.AddSeparator()
-		}
-
-		props_action := tk.NewAction("Properties")
-		props_action.OnCommand(func() {
-			slog.Info("properties", "num-results", len(res_list))
-		})
-		context_menu.AddAction(props_action)
-
-		tk.PopupMenu(context_menu, e.GlobalPosX, e.GlobalPosY)
+		gui.PopupMenu(tab.context_menu(selected), e.GlobalPosX, e.GlobalPosY)
 	})
 	if err != nil {
 		panic(fmt.Sprintf("error! %v", err))
@@ -1516,6 +1624,7 @@ func add_row_to_tree(gui *GUIUI, tab *GUITab, snapshot map[string]core.Result, i
 		// ---
 
 		row_list, col_list := build_treeview_row(bunch, tab.column_list)
+		tab.fill_status(row_list, snapshot)
 
 		// todo: col_idx and col_list should be updated in-place.
 		changed := !slices.Equal(column_titles(tab.column_list), column_titles(col_list))
@@ -1525,12 +1634,19 @@ func add_row_to_tree(gui *GUIUI, tab *GUITab, snapshot map[string]core.Result, i
 			apply_column_layout(tab)
 		}
 
+		mark_sortable_columns(tab, row_list)
+
 		child_idx := 0 // where in list of children to add this child (if is child)
-		_insert_treeview_items(tree.Tablelist, parent_id, child_idx, row_list, col_list, tab.ItemFkeyIndex, tab.FkeyItemIndex)
+		_insert_treeview_items(tree.Tablelist, parent_id, child_idx, row_list, col_list, tab.sortable_titles, tab.ItemFkeyIndex, tab.FkeyItemIndex)
 		rows_inserted += len(row_list)
+		tab.batch_count++
 		for _, row := range row_list {
-			tab.row_cells[tab.ItemFkeyIndex[row.Row["id"]]] = row.Row
+			fkey := tab.ItemFkeyIndex[row.Row["id"]]
+			tab.row_cells[fkey] = row.Row
+			tab.row_batch[fkey] = tab.batch_count
+			tab.changed_rows = append(tab.changed_rows, fkey)
 		}
+		tab.needs_sort = tab.needs_sort || len(tab.known_layout.Sort) > 0
 
 		// expand certain children if they've been tagged
 		for _, result := range bunch {
@@ -1638,6 +1754,7 @@ func update_row_in_tree(gui *GUIUI, tab *GUITab, snapshot map[string]core.Result
 	tree := tab.table_widj
 
 	row_list, col_list := build_treeview_row([]core.Result{result}, tab.column_list)
+	tab.fill_status(row_list, snapshot)
 
 	if len(row_list) != 1 {
 		slog.Error("gui failed to update row, result of building row should be precisely 1", "row-list", row_list)
@@ -1645,18 +1762,12 @@ func update_row_in_tree(gui *GUIUI, tab *GUITab, snapshot map[string]core.Result
 	}
 	row := row_list[0]
 
-	single_row := []string{}
-	for _, col := range col_list {
-		val, present := row.Row[col.Title]
-		if !present {
-			single_row = append(single_row, "")
-		} else {
-			single_row = append(single_row, val)
-		}
-	}
-
-	tree.Tablelist.RowConfigureText(full_key, single_row)
+	mark_sortable_columns(tab, row_list)
+	value_list := row_values(row, col_list, tab.sortable_titles)
+	tab.needs_sort = tab.needs_sort || tab.sorts_differently(full_key, value_list)
+	tree.Tablelist.RowConfigureText(full_key, value_list)
 	tab.row_cells[full_key] = row.Row
+	tab.changed_rows = append(tab.changed_rows, full_key)
 
 	style_row(tab, full_key, result)
 
@@ -1685,7 +1796,7 @@ func update_row_in_tree(gui *GUIUI, tab *GUITab, snapshot map[string]core.Result
 func descendant_keys(tab *GUITab, fullkey string) []string {
 	children, err := tab.table_widj.Tablelist.ChildKeys(fullkey)
 	if err != nil {
-		slog.Error("failed to list child rows", "fullkey", fullkey, "error", err)
+		tab.draw_error("failed to list child rows", "fullkey", fullkey, "error", err)
 		return nil
 	}
 	key_list := []string{}
@@ -1710,11 +1821,19 @@ func delete_row_in_tree_sync(tab *GUITab, id string) {
 		delete(tab.ItemFkeyIndex, item_id)
 		delete(tab.placeholder_rows, item_id)
 		delete(tab.row_cells, key)
+		delete(tab.row_batch, key)
 		tab.expanded_rows.Remove(key)
 		tab.hidden_rows.Remove(key)
+		tab.bold_rows.Remove(key)
+		tab.styled_rows.Remove(key)
+		tab.bars.Remove(item_id)
+		delete(tab.row_statuses, item_id)
+		if tab.gui.tooltip_cell.fkey == key {
+			tab.gui.hide_tooltip()
+		}
 	}
 	if err := tab.table_widj.Delete2(fullkey); err != nil {
-		slog.Error("failed to delete row", "id", id, "error", err)
+		tab.draw_error("failed to delete row", "id", id, "error", err)
 	}
 }
 
@@ -1727,30 +1846,26 @@ func (gui *GUIUI) RebuildMenu() {
 	})
 }
 
-// applies the theme's styling to every Tablelist widget, and installs desktop-standard
-// keybindings on every Entry widget.
-// call it once, after all tabs have been created: widgets created later are not styled.
+// sets the bold font from that of the tables, and installs desktop-standard keybindings on every Entry
+// widget.
+// call it once, after the first tab has been created.
 // failures are logged, not returned.
-//
-// Tablelist is a megawidget that builds itself from internal sub-widgets, and unlike TTK
-// widgets it does not reliably honour the option database: the theme sets its entries
-// before the widgets exist, the patterns do not reach dynamically created sub-widgets, and
-// Tablelist's own high-priority defaults override them. configuring each widget directly
-// after it exists takes priority over all of that.
 //
 // the Entry bindings are set at the class level, so they apply to current and future
 // widgets. Tk's defaults follow Emacs conventions, where Ctrl+A means 'home' and
 // Ctrl+Backspace does nothing.
 func (gui *GUIUI) ApplyTablelistStyling() {
 	gui.TkSync(func() {
-		// unsafe: the script is a constant.
-		_, err := tk.MainInterp().UnsafeEvalAsString("ttk::theme::parade::apply_tablelist_styling")
-		if err != nil {
-			slog.Warn("Failed to apply tablelist styling", "error", err)
+		if len(gui.TabList) > 0 {
+			// unsafe: the script holds a constant and a widget id.
+			err := tk.MainInterp().UnsafeEval(fmt.Sprintf("font configure %s {*}[font actual [%s cget -font]] -weight bold", GUI_FONT_BOLD, gui.TabList[0].table_widj.Tablelist.Id()))
+			if err != nil {
+				slog.Warn("failed to set the bold font of tables", "error", err)
+			}
 		}
 
 		// unsafe: the script is a constant.
-		_, err = tk.MainInterp().UnsafeEvalAsString(`
+		_, err := tk.MainInterp().UnsafeEvalAsString(`
 			foreach class {Entry TEntry} {
 				bind $class <Control-Key-a> {%W selection range 0 end; break}
 				bind $class <Control-BackSpace> {
@@ -1789,13 +1904,7 @@ func (tab *GUITab) OpenForm(service core.Service, initial_data []core.KeyVal) {
 	form.Update(initial_data)
 
 	tab.gui.TkSync(func() {
-		// destroy previous details before opening a new set
-		children := tab.details_widj.Children()
-		if len(children) > 0 {
-			for _, c := range children {
-				tk.DestroyWidget(c)
-			}
-		}
+		tab.empty_details()
 
 		tab.OpenDetails()
 		parent := tab.details_widj
@@ -1803,10 +1912,16 @@ func (tab *GUITab) OpenForm(service core.Service, initial_data []core.KeyVal) {
 	})
 }
 
-// closes the details widj, empties it's body, removes any form, etc
+// closes the open form. Properties is shown again when it was open before.
+// must be called on the Tk thread.
 func (tab *GUITab) close_form() {
-	tab.CloseDetails()
 	tab.GUIForm = nil
+	if tab.properties_open {
+		tab.show_properties()
+		return
+	}
+	tab.empty_details()
+	tab.CloseDetails()
 }
 
 func (tab *GUITab) CloseForm() {
@@ -1834,11 +1949,20 @@ func NewWindow(gui *GUIUI) *Window {
 	main_content_weight := 4
 	paned.AddWidget(mw.tabber, main_content_weight)
 
-	mw.status_bar = tk.NewLabel(mw, status_text(gui.App().Jobs()))
+	status_layout := tk.NewHPackLayout(mw)
+	mw.status_bar = tk.NewLabel(status_layout, "")
+	mw.status_bar.BindEvent("<Button-1>", func(*tk.Event) { gui.click_status() })
+	mw.newer_version = tk.NewLabel(status_layout, "")
+	mw.newer_version.BindEvent("<Button-1>", func(*tk.Event) { gui.open_link(gui.App().State().GetKeyVal("app.update-url")) })
+	mw.log_count = tk.NewLabel(status_layout, "")
+	mw.log_count.BindEvent("<Button-1>", func(*tk.Event) { gui.open_counted_log() })
+	status_layout.AddWidgetEx(mw.status_bar, tk.FillX, true, 0)
+	status_layout.AddWidget(mw.newer_version)
+	status_layout.AddWidget(mw.log_count)
 
 	vbox := tk.NewVPackLayout(mw)
 	vbox.AddWidgetEx(paned, tk.FillBoth, true, 0)
-	vbox.AddWidgetEx(mw.status_bar, tk.FillX, false, 0)
+	vbox.AddWidgetEx(status_layout, tk.FillX, false, 0)
 
 	return mw
 }
@@ -1868,6 +1992,32 @@ type GUIUI struct {
 
 	WG *sync.WaitGroup
 
+	log        *log_pane                // the log tab. nil until `AddLogTab`. belongs to the Tk thread
+	row_counts map[string]core.LogCount // result ID => messages about it and the results below it. belongs to the Tk thread
+	log_total  core.LogCount            // messages about everything. belongs to the Tk thread
+	log_queued atomic.Bool              // the log is to be drawn and has not been yet
+	log_drawn  atomic.Uint64            // the version of the log that is shown, see `core.App.LogVersion`
+
+	has_window atomic.Bool // `mw` is set
+
+	item_jobs    map[string]core.JobInfo // result ID => the job about it, when last drawn. belongs to the Tk thread
+	status_list  []core.StatusText       // what providers said, when last drawn. empty while a job runs. belongs to the Tk thread
+	jobs_queued  atomic.Bool             // the jobs are to be drawn and have not been yet
+	jobs_drawn   atomic.Uint64           // the version of the jobs that is shown, see `core.App.JobsVersion`
+	tooltip_cell cell_ref                // the cell whose text is shown or about to be. belongs to the Tk thread
+
+	buttons_queued atomic.Bool // the buttons on tabs are to be updated and have not been yet
+
+	callbacks serial_queue // calls to the functions providers gave, made off the Tk thread
+
+	menu_bar     *tk.Menu
+	menus        map[string]*bar_menu // those in the menu bar, by name
+	columns_menu *tk.Menu             // "View > Columns"
+	bound_keys   map[string]string    // the keys of menu items, Tk's name => the item's name
+	about        *about_window        // nil when it is not open
+
+	theme Theme // the one in use. belongs to the Tk thread once the GUI has started
+
 	mw *Window // 'main window', intended to be the gui 'root' from where we can reach all gui elements
 
 	// asks the user to confirm `message`, returning `true` when they do.
@@ -1877,6 +2027,13 @@ type GUIUI struct {
 	// tells the user a service they started failed. called on the Tk thread. replace it to
 	// observe failures without a person, as in tests.
 	ReportError func(title string, message string)
+
+	// told the name of the theme the user chooses. called off the Tk thread, one at a time.
+	OnThemeChange func(name string)
+
+	// opens a menu at a place on the screen. called on the Tk thread. replace it to observe menus
+	// without a person, as in tests: an open menu waits for one.
+	PopupMenu func(menu *tk.Menu, x int, y int)
 
 	// runs a function on the Tk thread without waiting for it. `tk.Async` unless replaced in
 	// a test with no Tk main loop.
@@ -1938,7 +2095,7 @@ func (gui *GUIUI) RunService(service core.Service, args core.ServiceFnArgs, done
 		},
 		done: func(result core.ServiceResult) {
 			if result.Err != nil {
-				slog.Warn("service failed", "service", service.ID, "error", result.Err)
+				slog.Info("service failed", "service", service.ID, "error", result.Err)
 				if gui.ReportError != nil {
 					gui.ReportError(service.Label, result.Err.Error())
 				}
@@ -1960,6 +2117,19 @@ func (gui *GUIUI) ConfirmAndRunService(service core.Service, args core.ServiceFn
 		return
 	}
 	gui.RunService(service, args, done)
+}
+
+// calls `service` with `arg_list` as choosing it from a menu does. a service needing more opens a form, otherwise
+// it is confirmed when it declares a confirmation and then queued.
+// must be called on the Tk thread.
+func (gui *GUIUI) invoke_service(service core.Service, arg_list ...core.KeyVal) {
+	if !service.NeedsInput(arg_list...) {
+		gui.ConfirmAndRunService(service, core.ServiceFnArgs{ArgList: arg_list}, nil)
+		return
+	}
+	// opening a form waits for the Tk thread, so it leaves it first
+	tab := gui.current_tab()
+	go tab.OpenForm(service, arg_list)
 }
 
 // calls `service` on the `selected` results, as choosing it from their context menu does.
@@ -1991,10 +2161,23 @@ func (gui *GUIUI) WaitForIdle() {
 		gui.App().Flush()
 		gui.TkSync(func() {}) // runs after any table updates already queued on the Tk thread
 
+		for !gui.log_caught_up() || !gui.jobs_caught_up() || !gui.callbacks.idle() || gui.sorting_queued() {
+			time.Sleep(2 * time.Millisecond)
+		}
+
 		if len(gui.service_chan) == 0 && len(gui.App().Jobs()) == 0 && gui.lazy_loads_in_flight.Cardinality() == 0 {
 			return
 		}
 	}
+}
+
+// returns `true` when a table is waiting to be sorted again.
+func (gui *GUIUI) sorting_queued() bool {
+	queued := false
+	gui.TkSync(func() {
+		queued = slices.ContainsFunc(gui.TabList, func(tab *GUITab) bool { return tab.sort_queued })
+	})
+	return queued
 }
 
 // pushes a no-op job onto the service worker channel and blocks until it completes,
@@ -2016,6 +2199,9 @@ func (gui *GUIUI) WaitForServices() {
 // synchronously would deadlock when a Tk callback triggers the state update that lands
 // here.
 func (gui *GUIUI) OnResultsChanged(old_snapshot, new_snapshot *core.Snapshot) {
+	gui.queue_update_buttons()
+	gui.queue_draw_jobs() // the status bar follows state too
+
 	diff := core.DiffResults(old_snapshot, new_snapshot)
 
 	if len(diff.Added) == 0 && len(diff.Modified) == 0 && len(diff.Deleted) == 0 {
@@ -2047,6 +2233,24 @@ func (gui *GUIUI) OnResultsChanged(old_snapshot, new_snapshot *core.Snapshot) {
 				delete_row_in_tree_sync(tab, id)
 			}
 		}
+		for _, tab := range gui.TabList {
+			if tab.properties != nil && slices.Contains(slices.Concat(diff.Added, diff.Modified, diff.Deleted), tab.properties_id) {
+				tab.draw_properties()
+			}
+		}
+		for _, tab := range gui.TabList {
+			tab.search_again()
+			tab.sort_again()
+			tab.draw_empty_message()
+		}
+		if len(diff.Added)+len(diff.Deleted) > 0 && gui.mw != nil {
+			// a message may be about a result that was not there to count it against, or to name
+			gui.draw_counts()
+			gui.name_log_rows()
+			for _, tab := range gui.TabList {
+				tab.draw_bars()
+			}
+		}
 	})
 }
 
@@ -2056,13 +2260,14 @@ func (gui *GUIUI) OnAction(action core.Action) {
 	switch action.Type {
 	case core.ACTION_SWITCH_TAB:
 		gui.SetActiveTab(action.Payload.(string))
+	case core.ACTION_OPEN_PROPERTIES:
+		gui.TkSync(func() { gui.current_tab().OpenProperties(action.Payload.(string)) })
+	case core.ACTION_SEARCH_TAB:
+		gui.TkSync(func() { gui.search_tab(action.Payload.(core.TabSearch)) })
 	case core.ACTION_JOBS_CHANGED:
-		tk.Async(func() {
-			if gui.mw == nil {
-				return // not shown yet, the status bar is built with the current jobs
-			}
-			gui.mw.status_bar.SetText(status_text(gui.App().Jobs()))
-		})
+		gui.queue_draw_jobs()
+	case core.ACTION_LOG_CHANGED:
+		gui.queue_draw_log()
 	case core.ACTION_FLUSH:
 		// nothing to do
 	default:
@@ -2088,8 +2293,9 @@ func (gui *GUIUI) AddTab(title string, filter core.ViewFilter) {
 
 // brings the tab with the given `title` to the front.
 // an unknown title is logged and nothing changes.
-func (gui *GUIUI) SetActiveTab(title string) {
-	slog.Info("setting active tab", "title", title)
+// must be called on the Tk thread.
+func (gui *GUIUI) set_active_tab(title string) {
+	slog.Debug("setting active tab", "title", title)
 	tab_id, exists := gui.tab_idx[title]
 	if !exists {
 		slog.Error("tab not found in index, cannot set active tab", "title", title)
@@ -2100,9 +2306,12 @@ func (gui *GUIUI) SetActiveTab(title string) {
 		slog.Error("widget with id not found. cannot set active tab", "title", title, "id", tab_id)
 		return
 	}
-	gui.TkSync(func() {
-		gui.mw.tabber.SetCurrentTab(widj)
-	})
+	gui.mw.tabber.SetCurrentTab(widj)
+}
+
+// calls `set_active_tab` on the Tk thread, blocking until it has run.
+func (gui *GUIUI) SetActiveTab(title string) {
+	gui.TkSync(func() { gui.set_active_tab(title) })
 }
 
 /*
@@ -2140,7 +2349,7 @@ func (gui *GUIUI) offscreen_table(tab *GUITab) {
 	}
 	if !tk.OffscreenSupported() {
 		gui.offscreen_warned.Do(func() {
-			slog.Warn("display cannot paint off screen, tables may flicker")
+			slog.Info("display cannot paint off screen, tables may flicker")
 		})
 		return
 	}
@@ -2148,7 +2357,7 @@ func (gui *GUIUI) offscreen_table(tab *GUITab) {
 	if err != nil {
 		slog.Error("failed to paint table off screen", "tab", tab.title, "error", err)
 	} else if !ok {
-		slog.Warn("table is not painted off screen and may flicker", "tab", tab.title)
+		slog.Info("table is not painted off screen and may flicker", "tab", tab.title)
 	}
 }
 
@@ -2160,7 +2369,7 @@ func (gui *GUIUI) Show() {
 
 // quits Tk and releases the GUI's wait group, unblocking whoever is waiting on it.
 func (gui *GUIUI) Stop() {
-	slog.Warn("stopping gui")
+	slog.Debug("stopping gui")
 	tk.Quit()
 	// tk.Quit() is async. a short pause prevents:
 	//   'panic: error: script: "destroy .", error: "invalid command name \"destroy\""'
@@ -2270,6 +2479,10 @@ set ::tk::scalingPct 100`)
 package require Tablelist 7.6`)
 		core.PanicOnErr(err) // "panic: error: NULL main window" happens here
 
+		// unsafe: the script holds a constant.
+		_, err = tk.MainInterp().UnsafeEvalAsString("font create " + GUI_FONT_BOLD + " {*}[font actual TkDefaultFont] -weight bold")
+		core.PanicOnErr(err)
+
 		// a Tcl error raised at idle or timer time otherwise opens Tk's modal error dialog,
 		// whose nested event loop runs the whole application from inside it.
 		_, err = tk.MainInterp().CreateAction("::bw::log_background_error", func(args []string) {
@@ -2305,14 +2518,13 @@ interp bgerror {} ::bw::bgerror`)
 			core.PanicOnErr(err)
 		}
 
-		// --- configure theme
-		// todo: set as bw preference
-		// todo: limit available themes
-		// todo: dark theme
-		// todo: main menu seems to resist styling
+		for _, name := range []string{"theme.tcl", "tooltip.tcl", "progress.tcl"} {
+			// unsafe: the script is a constant and a quoted path.
+			_, err = tk.MainInterp().UnsafeEvalAsString("source " + tk.Quote(filepath.Join(tcl_tk_path, "bw-widgets", name)))
+			core.PanicOnErr(err)
+		}
 
-		default_theme := "parade"
-		tk.TtkTheme.SetThemeId(default_theme)
+		gui.use_theme(gui.theme)
 
 		// ---
 
@@ -2320,6 +2532,10 @@ interp bgerror {} ::bw::bgerror`)
 
 			mw := NewWindow(gui)
 			gui.mw = mw
+			gui.has_window.Store(true)
+			gui.draw_log()
+			gui.draw_jobs()
+			tk.BindEvent(".", "<Escape>", func(*tk.Event) { gui.current_tab().close_details_if_open() })
 
 			gui.configure_theme_editor()
 
@@ -2337,11 +2553,14 @@ interp bgerror {} ::bw::bgerror`)
 	return &init_wg
 }
 
+func popup_menu(menu *tk.Menu, x int, y int) {
+	if err := tk.PopupMenu(menu, x, y); err != nil {
+		slog.Error("failed to open menu", "error", err)
+	}
+}
+
 func MakeGUI(app *core.App, wg *sync.WaitGroup) *GUIUI {
 	wg.Add(1)
-
-	// sets the colour that marked rows should be in the GUI
-	app.State().SetKeyAnyVal(KV_GUI_ROW_MARKED_COLOUR, GUI_ROW_MARKED_COLOUR)
 
 	gui := &GUIUI{
 		tab_idx:              map[string]string{},
@@ -2351,6 +2570,8 @@ func MakeGUI(app *core.App, wg *sync.WaitGroup) *GUIUI {
 		WG:                   wg,
 		app:                  app,
 		async:                tk.Async,
+		theme:                theme_list[0],
+		PopupMenu:            popup_menu,
 	}
 	gui.Confirm = func(title string, message string) bool {
 		answer, err := tk.MessageBox(nil, title, title, message, "no", tk.MessageBoxIconQuestion, tk.MessageBoxTypeYesNo)

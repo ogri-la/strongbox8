@@ -70,6 +70,10 @@ func (w *WowinterfaceAPI) ParseURL(raw_url string) (string, bool) {
 	return matches[1], true
 }
 
+func (w *WowinterfaceAPI) WebURL(source_id string) string {
+	return "https://www.wowinterface.com/downloads/info" + source_id
+}
+
 // returns the WoWInterface addon `source_id` from the loaded catalogue.
 // strongbox only knows WoWInterface addons through the catalogue: its API does not
 // describe an addon well enough to install it.
@@ -121,5 +125,5 @@ func (w *WowinterfaceAPI) ExpandSummary(app *core.App, req ExpandRequest) ([]Sou
 		su.AssetName = detail.FileName
 		source_updates = append(source_updates, su)
 	}
-	return keep_allowed_downloads(SOURCE_WOWI, req.SourceID, source_updates), nil
+	return keep_allowed_downloads(SOURCE_WOWI, req, source_updates), nil
 }

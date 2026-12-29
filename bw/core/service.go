@@ -202,17 +202,22 @@ var (
 // a description of a single function argument,
 // including a parser and a set of validator functions.
 type ArgDef struct {
-	ID            string            // "name", same requirements as a golang function argument
-	Label         string            // "Name"
-	Description   string            // Optional. a short helpful description of the field
-	Default       string            // value to use when input is blank. value will go through parser and validator.
-	DefaultFn     func(*App) string // if set, called at form creation time to fetch a dynamic default value. preferred over Default.
-	Widget        InputWidget       // type of widget to use for input
-	Choice        *ArgChoice        // if non-nil, user's input is limited to these choices
-	Parser        ParseFn           // parses user input, returning a 'normal' value or an error. string-to-int, string-to-int64, etc
-	ValidatorList []PredicateFn     // "required", "not-blank", "not-super-long", etc
-	FromSelection bool              // filled from the items the user selected, never shown as a form field
-	FilePicker    *FilePickerOpts   // options for the file-picker and dir-picker widgets
+	ID          string            // "name", same requirements as a golang function argument
+	Label       string            // "Name"
+	Description string            // Optional. a short helpful description of the field
+	Default     string            // value to use when input is blank. value will go through parser and validator.
+	DefaultFn   func(*App) string // if set, called at form creation time to fetch a dynamic default value. preferred over Default.
+
+	// if set, called with the form's other values, such as the selected items, for a default that
+	// depends on what was selected. preferred over `DefaultFn`.
+	DefaultArgsFn func(app *App, args map[string]any) string
+
+	Widget        InputWidget     // type of widget to use for input
+	Choice        *ArgChoice      // if non-nil, user's input is limited to these choices
+	Parser        ParseFn         // parses user input, returning a 'normal' value or an error. string-to-int, string-to-int64, etc
+	ValidatorList []PredicateFn   // "required", "not-blank", "not-super-long", etc
+	FromSelection bool            // filled from the items the user selected, never shown as a form field
+	FilePicker    *FilePickerOpts // options for the file-picker and dir-picker widgets
 }
 
 // a description of a function's list of arguments.
@@ -241,6 +246,10 @@ type Service struct {
 	// the item types this service is offered for in context menus. nil is never offered.
 	Accepts *Accepts
 
+	// reports whether a button or a clicked cell acts on this result, which is of an accepted type.
+	// nil acts on every one. a context menu calls the service with the whole selection.
+	AppliesTo func(Result) bool
+
 	// reports whether the service can be used with the `selected` results right now.
 	// called with no results for a menu item. nil always applies.
 	Applicable func(app *App, selected []Result) bool
@@ -250,11 +259,12 @@ type Service struct {
 	Confirm func(app *App, args ServiceFnArgs) string
 }
 
-// returns `true` when the service needs input beyond the items selected, so a form must
-// be shown before it can be called.
-func (s Service) NeedsInput() bool {
+// returns `true` when the service needs input beyond the items selected and the arguments `given`, so a
+// form must be shown before it can be called.
+func (s Service) NeedsInput(given ...KeyVal) bool {
 	for _, argdef := range s.Interface.ArgDefList {
-		if !argdef.FromSelection {
+		is_given := slices.ContainsFunc(given, func(kv KeyVal) bool { return kv.Key == argdef.ID })
+		if !argdef.FromSelection && !is_given {
 			return true
 		}
 	}
@@ -271,6 +281,24 @@ func (s Service) IsApplicable(app *App, selected []Result) bool {
 		return true
 	}
 	return s.Applicable(app, selected)
+}
+
+// returns those of `selected` that a button for the service acts on: of an accepted type, that the
+// service applies to. returns none when it cannot be used with them right now.
+func (s Service) SelectionOf(app *App, selected []Result) []Result {
+	if s.Accepts == nil {
+		return nil
+	}
+	items := []Result{}
+	for _, r := range selected {
+		if slices.Contains(s.Accepts.Types, reflect.TypeOf(r.Item)) && (s.AppliesTo == nil || s.AppliesTo(r)) {
+			items = append(items, r)
+		}
+	}
+	if len(items) == 0 || (len(items) > 1 && !s.Accepts.Many) || !s.IsApplicable(app, items) {
+		return nil
+	}
+	return items
 }
 
 // returns the confirmation message for calling the service with `args`, or "" when none

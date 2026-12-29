@@ -566,3 +566,48 @@ func Test_GithubAPI_FindAddon__response_checked(t *testing.T) {
 		assert.Equal(t, "https://github.com/owner/repo", actual.URL, html_url)
 	}
 }
+
+// an addon's web page names the addon it was made from.
+func Test_WebURL__round_trip(t *testing.T) {
+	for source, source_id_list := range map[Source][]string{
+		SOURCE_GITHUB: {"Owner/Repo", "a-b/c.d_e", "a/-x"},
+		SOURCE_GITLAB: {"woblight/nitro", "group/sub-group/project.x"},
+		SOURCE_WOWI:   {"1", "8882"},
+	} {
+		for _, given := range source_id_list {
+			assert.NoError(t, valid_source_id(source, given), given)
+			url := SOURCE_MAP[source].WebURL(given)
+			actual, ok := SOURCE_MAP[source].ParseURL(url)
+			assert.True(t, ok, url)
+			assert.Equal(t, given, actual)
+			_, is_link := core.LinkTarget(url)
+			assert.True(t, is_link, url)
+		}
+	}
+	assert.Len(t, SOURCE_MAP, 3, "every source is tested")
+}
+
+func FuzzWebURL(f *testing.F) {
+	f.Add("github", "owner/repo")
+	f.Add("gitlab", "a/b/c")
+	f.Add("wowinterface", "123")
+	f.Fuzz(func(t *testing.T, source string, source_id string) {
+		host, err := addon_source(source)
+		if err != nil || valid_source_id(source, source_id) != nil {
+			return
+		}
+		actual, ok := host.ParseURL(host.WebURL(source_id))
+		assert.True(t, ok)
+		assert.Equal(t, source_id, actual)
+	})
+}
+
+func Test_MakeAddon__source_urls(t *testing.T) {
+	toc := NewTOC()
+	toc.SourceMapList = []SourceMap{{SOURCE_WOWI, "123"}, {"curseforge", "9"}, {SOURCE_GITHUB, "not valid"}}
+	toc.GameTrackIDSet = mapset.NewSet(GAMETRACK_RETAIL)
+	ia := MakeInstalledAddon("", "EveryAddon", map[FileName]TOC{"EveryAddon.toc": toc}, NFOFile{}, false)
+	nfo := NFO{GroupID: "x", Source: SOURCE_GITHUB, SourceID: "a/b"}
+	actual := MakeAddon(MakeAddonsDir("/x"), []InstalledAddon{ia}, ia, &nfo, nil, nil)
+	assert.Equal(t, []string{"https://github.com/a/b", "https://www.wowinterface.com/downloads/info123"}, actual.SourceURLList)
+}

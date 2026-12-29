@@ -262,7 +262,7 @@ func FuzzZipEntryName(f *testing.F) {
 		if !utf8.ValidString(name) || strings.ContainsAny(name, "<>:\"|?*\\") {
 			t.Fatalf("%q holds a refused character", given)
 		}
-		for _, seg := range strings.Split(strings.TrimSuffix(name, "/"), "/") {
+		for seg := range strings.SplitSeq(strings.TrimSuffix(name, "/"), "/") {
 			if seg == "" || seg == "." || seg == ".." || reserved_device_name(seg) || strings.HasSuffix(seg, ".") || strings.HasSuffix(seg, " ") {
 				t.Fatalf("%q holds a refused segment %q", given, seg)
 			}

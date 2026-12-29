@@ -139,7 +139,7 @@ func parse_input_url(raw_url string) (*url.URL, error) {
 	default:
 		return nil, invalid("only HTTPS is allowed")
 	}
-	for _, segment := range strings.Split(u.EscapedPath(), "/") {
+	for segment := range strings.SplitSeq(u.EscapedPath(), "/") {
 		decoded, err := url.PathUnescape(segment)
 		if err != nil || unsafe_path_segment(decoded) {
 			return nil, invalid("unsafe path")
@@ -160,7 +160,7 @@ func source_url_segments(source Source, raw_url string) ([]string, bool) {
 		return nil, false
 	}
 	segment_list := []string{}
-	for _, segment := range strings.Split(u.Path, "/") {
+	for segment := range strings.SplitSeq(u.Path, "/") {
 		if segment != "" {
 			segment_list = append(segment_list, segment)
 		}

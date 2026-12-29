@@ -32,7 +32,7 @@ func parse_semver(version string) semver {
 	version = strings.TrimPrefix(strings.TrimSpace(version), "v")
 	core_part, prerelease, _ := strings.Cut(version, "-")
 	numbers := []int{}
-	for _, bit := range strings.Split(core_part, ".") {
+	for bit := range strings.SplitSeq(core_part, ".") {
 		n, _ := strconv.Atoi(bit)
 		numbers = append(numbers, n)
 	}

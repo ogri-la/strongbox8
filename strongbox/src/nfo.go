@@ -125,8 +125,9 @@ func version_controlled(addon_dir PathToAddon) bool {
 	return vcs != ""
 }
 
-var ErrNFODNE = errors.New("nfo data file does not exist")
-var ErrNFOInvalid = errors.New("nfo data is invalid")
+// error text may be shown to the user, who knows nfo data as "metadata".
+var ErrNFODNE = errors.New("metadata file does not exist")
+var ErrNFOInvalid = errors.New("metadata is invalid")
 
 // a strongbox 7 source ID on a host that no longer exists: an integer.
 var legacy_source_id_regex = regexp.MustCompile(`^-?[0-9]{1,10}$`)
@@ -274,7 +275,7 @@ func parse_nfo_object(raw []byte) (NFO, error) {
 	}
 	if DISABLED_HOSTS.Contains(nfo.Source) {
 		if issues := _nfo_legacy_schema.Validate(&nfo); issues != nil {
-			return NFO{}, fmt.Errorf("not a legacy-host nfo object: %s", format_zog_issues(issues))
+			return NFO{}, fmt.Errorf("not metadata from a host that no longer exists: %s", format_zog_issues(issues))
 		}
 		nfo.Legacy = true
 		return nfo_without_legacy_source_maps(nfo), nil
@@ -353,7 +354,7 @@ func parse_nfo_file(b []byte) (NFOFile, error) {
 // panics if `addon_dir` is the path of the nfo file rather than the directory holding it.
 func read_nfo_file(addon_dir PathToAddon) (NFOFile, error) {
 	if strings.HasSuffix(addon_dir, NFO_FILENAME) {
-		slog.Error("given addon dir is suffixed with nfo file and looks like a _file_", "addon-dir", addon_dir)
+		slog.Error("given addon dir is the path of an nfo (metadata) file, not a directory", "addon-dir", addon_dir)
 		panic("programming error")
 	}
 
@@ -388,7 +389,7 @@ func nfo_migrate_legacy(nfo NFO) NFO {
 // returns an error when any nfo is invalid, or `f` is empty.
 func marshal_nfo_file(f NFOFile) ([]byte, error) {
 	if f.IsEmpty() {
-		return nil, errors.New("nfo file is empty")
+		return nil, errors.New("metadata is empty")
 	}
 	if len(f.Stack) == 0 {
 		return json.Marshal(map[string]bool{"ignore?": *f.IgnoreFlag})
@@ -415,14 +416,14 @@ func write_nfo_file(addon_dir PathToAddon, f NFOFile) error {
 	path := nfo_path(addon_dir)
 	if f.IsEmpty() {
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
-			return fmt.Errorf("failed to remove empty nfo file: %w", err)
+			return fmt.Errorf("failed to remove empty metadata file: %w", err)
 		}
 		return nil
 	}
 	b, err := marshal_nfo_file(f)
 	if err != nil {
-		slog.Error("refusing to write invalid nfo data, this is a program error, please report it", "path", path, "error", err)
-		return fmt.Errorf("refusing to write nfo data: %w", err)
+		slog.Error("refusing to write invalid nfo (metadata) file, this is a program error, please report it", "path", path, "error", err)
+		return fmt.Errorf("refusing to write metadata: %w", err)
 	}
 	return write_atomic(path, b)
 }
@@ -535,7 +536,7 @@ func nfo_file_pin(f NFOFile, version string) NFOFile {
 // panics if `a` has no nfo or no group ID.
 func derive_nfo(a Addon, is_primary bool) NFO {
 	if a.NFO == nil || a.NFO.GroupID == "" {
-		slog.Error("`derive_nfo` *must* be given an Addon with a NFO with a GroupID as a minimum")
+		slog.Error("`derive_nfo` *must* be given an Addon with nfo (metadata) that has a group ID")
 		panic("programming error")
 	}
 

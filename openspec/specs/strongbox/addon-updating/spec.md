@@ -22,7 +22,7 @@ The user SHALL be able to update one or several selected addons. Only updateable
 
 ### Requirement: Update all
 
-The user SHALL be able to update every updateable addon in the selected addons dir. Downloads MAY run concurrently. Installs SHALL be serialised per addons dir. While an update all is running, starting another SHALL be refused with a message that updates are in progress. A failure for one addon SHALL be reported and SHALL NOT stop the others.
+The user SHALL be able to update every updateable addon in the selected addons dir. While an update all is running, starting another SHALL be refused with a message that updates are in progress. A failure for one addon SHALL be reported and SHALL NOT stop the others.
 
 #### Scenario: Update all
 
@@ -56,3 +56,32 @@ The user SHALL be able to choose any release the host offers for an addon, filte
 
 - **WHEN** EveryAddon 1.2.4 is installed and the user chooses release 1.2.3
 - **THEN** version 1.2.3 is installed and the addon is offered 1.2.4 as an update
+
+### Requirement: Downloads run together and installs run in order
+
+Updating or re-installing several addons SHALL download them several at a time, then install them one at a time, ordered by name and then by group ID, whatever order the downloads finish in. Each addon SHALL be read again just before it is installed. One that is gone, or can no longer be updated or re-installed, SHALL be skipped and its downloaded zip deleted. The release installed SHALL be the one that was downloaded.
+
+#### Scenario: Order
+
+- **WHEN** Charlie, Alpha and Bravo are updated and Bravo's download finishes first
+- **THEN** they are installed in the order Alpha, Bravo, Charlie
+
+#### Scenario: One download fails
+
+- **WHEN** three addons are updated and the second's download fails
+- **THEN** the first and third are installed and the failure is reported
+
+#### Scenario: Replaced by an earlier install
+
+- **WHEN** installing Alpha uninstalls Bravo, which was also being updated
+- **THEN** Bravo is not installed again and its downloaded zip is deleted
+
+#### Scenario: Two addons with the same name
+
+- **WHEN** two addons named EveryAddon from different hosts are updated together
+- **THEN** each is installed from its own download
+
+#### Scenario: Rows
+
+- **WHEN** three addons are being updated and the first has been installed
+- **THEN** the other two rows are still shown busy

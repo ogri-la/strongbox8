@@ -53,7 +53,7 @@ func theme_editor_menu_items() []core.MenuItem {
 // panics when the editor cannot be loaded.
 // must be called on the Tk thread.
 func (gui *GUIUI) configure_theme_editor() {
-	slog.Info("configuring embedded theme editor")
+	slog.Debug("configuring embedded theme editor")
 
 	// the app is essentially split into two areas, the 'main content' and the 'theme editor'.
 	// this is the path to where we display the theme editor.

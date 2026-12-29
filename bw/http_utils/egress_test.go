@@ -134,7 +134,7 @@ func TestEgress__file_download_refused(t *testing.T) {
 	ft := NewFixtureTransport(map[string]Fixture{given: {Body: []byte("zip")}})
 	output_path := filepath.Join(t.TempDir(), "file.zip")
 
-	err := DownloadFile(egress_client(test_policy("api.github.com"), ft, ""), given, output_path, nil, TEST_MAX)
+	err := DownloadFile(egress_client(test_policy("api.github.com"), ft, ""), given, output_path, nil, TEST_MAX, nil)
 	assert.ErrorIs(t, err, ErrEgressRefused)
 	assert.Empty(t, ft.Requested())
 	assert.NoFileExists(t, output_path)

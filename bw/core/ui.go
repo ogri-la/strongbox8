@@ -69,17 +69,17 @@ var MENU_SEP = MenuItem{Name: "sep"}
 
 // a clickable menu entry of a `Menu`
 type MenuItem struct {
-	Name string
-	//Accelerator ...
-	Fn func(*App)
-	//Parent MenuItem
-	ServiceID string // id of the service to call. takes precedence over Fn
+	Name      string
+	Fn        func(*App)      // called on the GUI's thread
+	ServiceID string          // id of the service to call. takes precedence over Fn
+	ArgList   []KeyVal        // given to the service. a form asks for any others it needs
+	Key       string          // does the same as choosing the item: "F5", "Ctrl+Q"
+	Ticked    func(*App) bool // whether the item is ticked, asked each time the menu opens. nil has no tick
 }
 
 // a top-level menu item, like 'File' or 'View'.
 type Menu struct {
-	Name string
-	//Accelerator ...
+	Name         string
 	MenuItemList []MenuItem
 }
 

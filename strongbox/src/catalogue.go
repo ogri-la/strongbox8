@@ -35,11 +35,13 @@ type CatalogueAddon struct {
 	GameTrackIDList []GameTrackID `json:"game-track-list"`
 
 	// derived, never stored
-	starred   bool // the addon is in the user catalogue
-	installed bool // an addon in the selected addons dir is matched to it
+	starred     bool // the addon is in the user catalogue
+	installed   bool // an addon in the selected addons dir is matched to it
+	installable bool // there is a selected addons dir to install it into
 }
 
 var _ core.ItemInfo = (*CatalogueAddon)(nil)
+var _ core.SortableItem = (*CatalogueAddon)(nil)
 
 // returns the key identifying an addon on a host: its source and source ID.
 // GitHub and GitLab paths are case-insensitive, so their source IDs are lowercased and
@@ -130,7 +132,7 @@ func parseFlexibleTimestamp(dateStr string) time.Time {
 		}
 	}
 
-	slog.Warn("failed to parse timestamp, using zero time", "timestamp", dateStr)
+	slog.Debug("failed to parse timestamp, using zero time", "timestamp", dateStr)
 	return time.Time{}
 }
 
@@ -145,8 +147,19 @@ func (ca CatalogueAddon) ItemKeys() []string {
 		"downloads",
 		"tags",
 		"starred",
-		"installed",
+		"install",
 	}
+}
+
+// returns the text of the install column: "installed", "install" when it can be, or "".
+func (ca CatalogueAddon) install_text() string {
+	switch {
+	case ca.installed:
+		return "installed"
+	case ca.installable:
+		return "install"
+	}
+	return ""
 }
 
 func (ca CatalogueAddon) ItemMap() map[string]string {
@@ -177,11 +190,19 @@ func (ca CatalogueAddon) ItemMap() map[string]string {
 		"source":                     ca.Source,
 		core.ITEM_FIELD_DATE_UPDATED: updated_str,
 		core.ITEM_FIELD_DATE_CREATED: created_str,
-		"downloads":                  strconv.Itoa(ca.DownloadCount),
-		"tags":                       strings.Join(ca.TagList, ", "),
-		"starred":                    map[bool]string{true: "★", false: ""}[ca.starred],
-		"installed":                  map[bool]string{true: "installed", false: ""}[ca.installed],
+		"downloads":                  core.FormatCount(int64(ca.DownloadCount)),
+		"tags":                       strings.Join(ca.TagList, TAG_SEPARATOR),
+		"starred":                    map[bool]string{true: symbol_starred, false: symbol_not_starred}[ca.starred],
+		"install":                    ca.install_text(),
 		"normalised-name":            ca.Name,
+	}
+}
+
+func (ca CatalogueAddon) ItemSortMap() map[string]string {
+	return map[string]string{
+		core.ITEM_FIELD_DATE_UPDATED: core.SortableTime(ca.UpdatedDate),
+		core.ITEM_FIELD_DATE_CREATED: core.SortableTime(ca.CreatedDate),
+		"downloads":                  core.SortableInt(int64(ca.DownloadCount)),
 	}
 }
 
@@ -266,12 +287,28 @@ func (c Catalogue) ItemHasChildren() core.ITEM_CHILDREN_LOAD {
 	return core.ITEM_CHILDREN_LOAD_TRUE
 }
 
+// returns the ID of the result of the catalogue addon `ca`.
+func catalogue_addon_id(ca CatalogueAddon) string {
+	return "catalogue-addon:" + ca.Key()
+}
+
 // returns the catalogue's addons, one result per addon, each identified by its key so
 // reloading the catalogue gives the same IDs.
+// returns the result `r` holding `ca`, muted when it is installed.
+func tag_catalogue_addon_result(r core.Result, ca CatalogueAddon) core.Result {
+	r.Item = ca
+	r.Tags.Remove(core.TAG_MUTED)
+	if ca.installed {
+		r.Tags.Add(core.TAG_MUTED)
+	}
+	return r
+}
+
 func (c Catalogue) ItemChildren(_ *core.App) []core.Result {
 	result_list := make([]core.Result, 0, len(c.AddonSummaryList))
 	for _, addon := range c.AddonSummaryList {
-		result_list = append(result_list, core.MakeResult(NS_CATALOGUE_ADDON, addon, "catalogue-addon:"+addon.Key()))
+		r := core.MakeResult(NS_CATALOGUE_ADDON, addon, catalogue_addon_id(addon))
+		result_list = append(result_list, tag_catalogue_addon_result(r, addon))
 	}
 	return result_list
 }
@@ -613,7 +650,7 @@ func download_catalogue(app *core.App, cat_loc CatalogueLocation, local_path Pat
 		return err
 	}
 	slog.Info("downloading catalogue", "catalogue", cat_loc.Name)
-	err := app.DownloadFile(cat_loc.Source, local_path, MAX_CATALOGUE_BYTES)
+	err := app.DownloadFile(cat_loc.Source, local_path, MAX_CATALOGUE_BYTES, nil)
 	if err != nil {
 		slog.Warn("failed to download catalogue", "catalogue", cat_loc.Name, "url", cat_loc.Source, "error", err)
 		return err
@@ -654,7 +691,7 @@ func fetch_catalogue(app *core.App, cat_loc CatalogueLocation, now time.Time) (C
 // result with the same ID and that result's descendents.
 func replace_subtree(old_state core.State, root core.Result) core.State {
 	old_list := old_state.GetResults()
-	stale := descendent_ids(old_list, root.ID)
+	stale := core.DescendentIDs(old_list, root.ID)
 	stale.Add(root.ID)
 	new_list := make([]core.Result, 0, len(old_list))
 	for _, r := range old_list {
@@ -731,6 +768,11 @@ func catalogue_to_state(app *core.App, selected Catalogue, user Catalogue) {
 	app.UpdateState(func(old_state core.State) core.State {
 		old_state = replace_subtree(old_state, core.MakeResult(NS_CATALOGUE_USER, UserCatalogue{user}, ID_USER_CATALOGUE))
 		old_state = replace_subtree(old_state, core.MakeResult(NS_CATALOGUE_SELECTED, SelectedCatalogue{selected}, ID_SELECTED_CATALOGUE))
+		// marked now, as the addons are not yet results of their own
+		if settings, err := find_settings(&old_state); err == nil {
+			idx := find_installed_index(old_state.GetResults(), settings.Preferences.SelectedAddonsDir)
+			combined.AddonSummaryList = Map(combined.AddonSummaryList, idx.mark)
+		}
 		return replace_subtree(old_state, core.MakeResult(NS_CATALOGUE, combined, ID_CATALOGUE))
 	}).Wait()
 }
@@ -888,16 +930,48 @@ func update_user_catalogue(app *core.App, fn func(Catalogue) Catalogue) error {
 	return nil
 }
 
+// shows on each installed addon matched to the catalogue addon `key` whether that is `starred`. its
+// match is otherwise as it was.
+func star_installed(app *core.App, key string, starred bool) {
+	id_list := []string{}
+	for _, r := range app.FilterResultListByNS(NS_ADDON) {
+		if a, is_addon := r.Item.(Addon); is_addon && a.CatalogueAddon != nil && a.CatalogueAddon.Key() == key {
+			id_list = append(id_list, r.ID)
+		}
+	}
+	for _, id := range id_list {
+		app.UpdateResult(id, func(r core.Result) core.Result {
+			a, is_addon := r.Item.(Addon)
+			if !is_addon || a.CatalogueAddon == nil || a.CatalogueAddon.Key() != key {
+				return r // changed since
+			}
+			ca := *a.CatalogueAddon
+			ca.starred = starred
+			a.CatalogueAddon = &ca
+			r.Item = a
+			return r
+		}).Wait()
+	}
+}
+
 // adds `ca` to the user catalogue.
 // clj: `cli.clj/add-summary-to-user-catalogue`
 func StarCatalogueAddon(app *core.App, ca CatalogueAddon) error {
-	return update_user_catalogue(app, func(cat Catalogue) Catalogue { return user_catalogue_add(cat, ca) })
+	err := update_user_catalogue(app, func(cat Catalogue) Catalogue { return user_catalogue_add(cat, ca) })
+	if err == nil {
+		star_installed(app, ca.Key(), true)
+	}
+	return err
 }
 
 // removes `ca` from the user catalogue.
 // clj: `cli.clj/remove-summary-from-user-catalogue`
 func UnstarCatalogueAddon(app *core.App, ca CatalogueAddon) error {
-	return update_user_catalogue(app, func(cat Catalogue) Catalogue { return user_catalogue_remove(cat, ca.Key()) })
+	err := update_user_catalogue(app, func(cat Catalogue) Catalogue { return user_catalogue_remove(cat, ca.Key()) })
+	if err == nil {
+		star_installed(app, ca.Key(), false)
+	}
+	return err
 }
 
 // returns the user catalogue with every entry refreshed: replaced by the same addon from
@@ -919,7 +993,7 @@ func refresh_user_catalogue(user Catalogue, full Catalogue, find_addon func(Cata
 		}
 		found, err := find_addon(ca)
 		if err != nil {
-			slog.Warn("failed to refresh user catalogue entry, keeping it", "addon", ca.Label, "error", err)
+			slog.Warn("failed to refresh user catalogue entry, keeping it", core.About(catalogue_addon_id(ca)), "addon", ca.Label, "error", err)
 			refreshed.AddonSummaryList = append(refreshed.AddonSummaryList, ca)
 			continue
 		}

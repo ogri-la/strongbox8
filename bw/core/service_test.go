@@ -2,6 +2,7 @@ package core
 
 import (
 	"errors"
+	"reflect"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -103,4 +104,33 @@ func TestInputWidgetConstants(t *testing.T) {
 	assert.Equal(t, InputWidget("multi-choice-list"), InputWidgetMultiSelection)
 	assert.Equal(t, InputWidget("file-picker"), InputWidgetFileSelection)
 	assert.Equal(t, InputWidget("dir-picker"), InputWidgetDirSelection)
+}
+
+func TestService_SelectionOf(t *testing.T) {
+	app := NewApp()
+	ns := MakeNS("a", "b", "c")
+	one, two, other := MakeResult(ns, 1, "one"), MakeResult(ns, 2, "two"), MakeResult(ns, "text", "other")
+	noop := func(*App, ServiceFnArgs) ServiceResult { return ServiceResult{} }
+	ints := func(many bool) *Accepts { return &Accepts{Types: []reflect.Type{reflect.TypeFor[int]()}, Many: many} }
+	cases := []struct {
+		label    string
+		service  Service
+		selected []Result
+		expected []string
+	}{
+		{"of the type", Service{Fn: noop, Accepts: ints(true)}, []Result{one, other, two}, []string{"one", "two"}},
+		{"those it applies to", Service{Fn: noop, Accepts: ints(true), AppliesTo: func(r Result) bool { return r.Item == 2 }}, []Result{one, two}, []string{"two"}},
+		{"cannot be used now", Service{Fn: noop, Accepts: ints(true), Applicable: func(*App, []Result) bool { return false }}, []Result{one}, []string{}},
+		{"takes only one", Service{Fn: noop, Accepts: ints(false)}, []Result{one, two}, []string{}},
+		{"one, for one", Service{Fn: noop, Accepts: ints(false)}, []Result{one, other}, []string{"one"}},
+		{"accepts nothing", Service{Fn: noop}, []Result{one}, []string{}},
+		{"nothing selected", Service{Fn: noop, Accepts: ints(true)}, nil, []string{}},
+	}
+	for _, c := range cases {
+		actual := []string{}
+		for _, r := range c.service.SelectionOf(app, c.selected) {
+			actual = append(actual, r.ID)
+		}
+		assert.Equal(t, c.expected, actual, c.label)
+	}
 }

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -202,8 +203,8 @@ var WOW_CLIENT_DIR_REGEX = regexp.MustCompile(`^_[a-z_]+_$`)
 // '/games/wow/_classic_era_/Interface/AddOns' => classic.
 func guess_game_track_from_path(path string) GameTrackID {
 	segment_list := strings.Split(filepath.Clean(path), string(filepath.Separator))
-	for i := len(segment_list) - 1; i >= 0; i-- {
-		segment := strings.ToLower(segment_list[i])
+	for _, s := range slices.Backward(segment_list) {
+		segment := strings.ToLower(s)
 		if !WOW_CLIENT_DIR_REGEX.MatchString(segment) {
 			continue
 		}

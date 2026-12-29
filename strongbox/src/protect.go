@@ -5,13 +5,19 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"slices"
+
+	mapset "github.com/deckarep/golang-set/v3"
 )
 
 // ignoring, pinning and switching the source of installed addons: each edits the nfo
 // data of every directory of an addon.
 // clj: `addon.clj/ignore!`, `clear-ignore!`, `pin!`, `unpin!`, `switch-source!`
+
+// returned, wrapped, when something needs an addon's nfo data and it is invalid.
+var ErrMetadataDamaged = errors.New("its metadata is damaged, use 'Fix metadata' on it first")
 
 // changes the nfo data of every directory of `a` with `fn`, under its addons dir's lock,
 // then reloads the addons dir.
@@ -23,6 +29,10 @@ func edit_addon_nfo(app *core.App, a Addon, fn func(f NFOFile, implicit bool) NF
 		for _, ia := range a.InstalledAddonGroup {
 			dir := filepath.Join(a.AddonsDir.Path, ia.DirName)
 			f, err := read_nfo_file(dir)
+			if errors.Is(err, ErrNFOInvalid) {
+				slog.Debug("addon not changed, its nfo (metadata) file is invalid", "addon", a.Label, "error", err)
+				return ErrMetadataDamaged
+			}
 			if err != nil && !errors.Is(err, ErrNFODNE) {
 				return err
 			}
@@ -32,9 +42,7 @@ func edit_addon_nfo(app *core.App, a Addon, fn func(f NFOFile, implicit bool) NF
 		}
 		return nil
 	}()
-	if rerr := ReloadAddonsDir(app, *a.AddonsDir); rerr != nil {
-		slog.Warn("failed to reload addons dir", "error", rerr)
-	}
+	reload_after_change(app, a)
 	return err
 }
 
@@ -67,12 +75,90 @@ func IgnoreAddons(app *core.App, result_list []*core.Result) error {
 	})
 }
 
-// stops ignoring the ignored addons in `result_list`. a directory that would be ignored
-// anyway is explicitly un-ignored.
+// matches the addons in `result_list` with the catalogue again and checks them for
+// updates, for addons that were ignored until now. a failure is logged, not returned.
+// addons are found by directory, not result ID, as an addon's ID changes with its nfo data.
+func recheck_addons(app *core.App, result_list []*core.Result) {
+	dir_set := mapset.NewSet[string]() // "/path/to/addons-dir/EveryAddon"
+	dirs_of := func(a Addon) []string {
+		dir_list := []string{}
+		if a.AddonsDir != nil {
+			for _, ia := range a.InstalledAddonGroup {
+				dir_list = append(dir_list, filepath.Join(a.AddonsDir.Path, ia.DirName))
+			}
+		}
+		return dir_list
+	}
+	for _, r := range result_list {
+		if a, ok := r.Item.(Addon); ok {
+			dir_set.Append(dirs_of(a)...)
+		}
+	}
+
+	if err := Reconcile(app); err != nil {
+		slog.Debug("addons not matched", "error", err)
+	}
+	id_list := []string{}
+	for _, r := range app.FilterResultList(func(r core.Result) bool {
+		a, ok := r.Item.(Addon)
+		return ok && dir_set.ContainsAny(dirs_of(a)...)
+	}) {
+		id_list = append(id_list, r.ID)
+	}
+	// each failure has been logged
+	_ = check_addons(app, id_list)
+}
+
+// stops ignoring the ignored addons in `result_list`, then matches them and checks them
+// for updates. a directory that would be ignored anyway is explicitly un-ignored.
+// an addon whose nfo data is invalid stays ignored and is an error.
 func StopIgnoringAddons(app *core.App, result_list []*core.Result) error {
-	return edit_addons(app, result_list, func(a Addon) bool { return a.IsIgnored }, func(a Addon) error {
+	err := edit_addons(app, result_list, func(a Addon) bool { return a.IsIgnored }, func(a Addon) error {
 		return edit_addon_nfo(app, a, nfo_file_stop_ignoring)
 	})
+	recheck_addons(app, result_list)
+	return err
+}
+
+// returns `true` when the nfo data of a directory of `a` is invalid.
+func metadata_damaged(a Addon) bool {
+	return slices.ContainsFunc(a.InstalledAddonGroup, func(ia InstalledAddon) bool { return ia.NFOInvalid != "" })
+}
+
+// deletes the invalid nfo files of `a`, then reloads its addons dir.
+// each file is read again first, as it may have been repaired since `a` was loaded.
+func delete_invalid_nfo(app *core.App, a Addon) error {
+	id := addon_result_id(a.AddonsDir.Path, a)
+	err := func() error {
+		unlock := lock_addons_dir(a.AddonsDir.Path)
+		defer unlock()
+		for _, ia := range a.InstalledAddonGroup {
+			dir := filepath.Join(a.AddonsDir.Path, ia.DirName)
+			_, err := read_nfo_file(dir)
+			switch {
+			case err == nil || errors.Is(err, ErrNFODNE):
+				continue
+			case !errors.Is(err, ErrNFOInvalid):
+				return fmt.Errorf("cannot read its metadata: %w", err)
+			}
+			if err := os.Remove(nfo_path(dir)); err != nil {
+				return fmt.Errorf("cannot delete its metadata: %w", err)
+			}
+			slog.Info("deleted invalid nfo (metadata) file", core.About(id), "addon", a.Label, "path", nfo_path(dir))
+		}
+		return nil
+	}()
+	reload_after_change(app, a)
+	return err
+}
+
+// deletes the invalid nfo files of the addons in `result_list`, making them addons
+// strongbox did not install, then matches them and checks them for updates.
+// a pin or ignore flag in a deleted file is lost, so this is only done when the user asks.
+func FixAddonMetadata(app *core.App, result_list []*core.Result) error {
+	err := edit_addons(app, result_list, metadata_damaged, func(a Addon) error { return delete_invalid_nfo(app, a) })
+	recheck_addons(app, result_list)
+	return err
 }
 
 // returns `true` when `a` can be pinned: strongbox installed it, it has an installed

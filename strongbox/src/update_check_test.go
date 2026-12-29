@@ -115,10 +115,12 @@ func Test_pick_source_update__pinned(t *testing.T) {
 
 // clj: `catalogue_test.clj/expand-summary--not-found-message`
 func Test_no_release_message(t *testing.T) {
-	assert.Equal(t, "no 'Retail' release found on github.", no_release_message(AddonsDir{GameTrackID: GAMETRACK_RETAIL, Strict: true}, "github"))
-	assert.Equal(t, "no 'Forever' or 'Retail' release found on github.", no_release_message(AddonsDir{GameTrackID: GAMETRACK_FOREVER}, "github"))
+	assert.Equal(t, "no 'Retail' release found on github.", no_release_message(AddonsDir{GameTrackID: GAMETRACK_RETAIL, Strict: true}, "github", nil))
+	assert.Equal(t, "no 'Forever' or 'Retail' release found on github.", no_release_message(AddonsDir{GameTrackID: GAMETRACK_FOREVER}, "github", nil))
 	assert.Equal(t, "no 'Classic (TBC)', 'Classic (WotLK)', 'Classic (Cata)', 'Classic (Mists)', 'Classic' or 'Retail' release found on wowinterface.",
-		no_release_message(AddonsDir{GameTrackID: GAMETRACK_CLASSIC_TBC}, "wowinterface"))
+		no_release_message(AddonsDir{GameTrackID: GAMETRACK_CLASSIC_TBC}, "wowinterface", nil))
+	assert.Equal(t, "no 'Retail' release found on github. it has releases for 'Classic' and 'Classic (TBC)'.",
+		no_release_message(AddonsDir{GameTrackID: GAMETRACK_RETAIL, Strict: true}, "github", []SourceUpdate{su("2", GAMETRACK_CLASSIC_TBC), su("1", GAMETRACK_CLASSIC)}))
 }
 
 // --- checking

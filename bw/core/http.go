@@ -12,7 +12,7 @@ import (
 // error wrapping `http_utils.ErrTooLarge`.
 type IDownloader interface {
 	Download(app *App, url string, headers map[string]string, max_size int64) (*http_utils.ResponseWrapper, error)
-	DownloadFile(app *App, url string, output_path string, max_size int64) error
+	DownloadFile(app *App, url string, output_path string, max_size int64, on_progress http_utils.ProgressFn) error
 }
 
 type HTTPDownloader struct{}
@@ -25,20 +25,20 @@ func (app *App) Download(url string, headers map[string]string, max_size int64) 
 	return app.Downloader.Download(app, url, headers, max_size)
 }
 
-func (app *App) DownloadFile(url string, output_path string, max_size int64) error {
-	return app.Downloader.DownloadFile(app, url, output_path, max_size)
+func (app *App) DownloadFile(url string, output_path string, max_size int64, on_progress http_utils.ProgressFn) error {
+	return app.Downloader.DownloadFile(app, url, output_path, max_size, on_progress)
 }
 
 // --- actual IDownloader implementation that wraps the lower level bw.http_utils
 
 func (d *HTTPDownloader) Download(app *App, url string, headers map[string]string, max_size int64) (*http_utils.ResponseWrapper, error) {
-	slog.Info("downloading", "url", url)
+	slog.Debug("downloading", "url", url)
 	return http_utils.Download(app.HTTPClient, url, headers, max_size)
 }
 
-func (d *HTTPDownloader) DownloadFile(app *App, url string, output_path string, max_size int64) error {
+func (d *HTTPDownloader) DownloadFile(app *App, url string, output_path string, max_size int64, on_progress http_utils.ProgressFn) error {
 	slog.Info("downloading file", "url", url, "local", output_path)
-	return http_utils.DownloadFile(app.HTTPClient, url, output_path, nil, max_size)
+	return http_utils.DownloadFile(app.HTTPClient, url, output_path, nil, max_size, on_progress)
 }
 
 // --- test downloaders
@@ -88,7 +88,7 @@ func (d *DummyDownloader) Download(app *App, url string, headers map[string]stri
 	return d.Response, nil
 }
 
-func (d *DummyDownloader) DownloadFile(app *App, url string, output_path string, max_size int64) error {
+func (d *DummyDownloader) DownloadFile(app *App, url string, output_path string, max_size int64, on_progress http_utils.ProgressFn) error {
 	if d.Error != nil {
 		return d.Error
 	}
@@ -147,7 +147,7 @@ func (d *MapDownloader) Download(app *App, url string, headers map[string]string
 	return resp, nil
 }
 
-func (d *MapDownloader) DownloadFile(app *App, url string, output_path string, max_size int64) error {
+func (d *MapDownloader) DownloadFile(app *App, url string, output_path string, max_size int64, on_progress http_utils.ProgressFn) error {
 	d.RequestedURLList = append(d.RequestedURLList, url)
 	d.RequestedMaxList = append(d.RequestedMaxList, max_size)
 	resp, present := d.ResponseMap[url]

@@ -507,6 +507,36 @@ func Test_user_catalogue_star_unstar(t *testing.T) {
 	assert.Len(t, cat.AddonSummaryList, 1)
 }
 
+// starring shows at once on installed addons matched to the addon, whose match is kept.
+func Test_star_installed(t *testing.T) {
+	ab := CatalogueAddon{Source: "github", SourceID: "a/b", Name: "everyaddon", Label: "EveryAddon", URL: "https://github.com/a/b",
+		UpdatedDate: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), GameTrackIDList: []GameTrackID{"retail"}, TagList: []string{}}
+	cd := ab
+	cd.SourceID, cd.URL = "c/d", "https://github.com/c/d"
+	for label, entry := range map[string]string{
+		"in the catalogue":           catalogue_entry("github", "a/b", "EveryAddon"),
+		"only in the user catalogue": catalogue_entry("github", "x/y", "Other"),
+	} {
+		app, _, _ := app_with_installed(t, map[string]http_utils.Fixture{CAT_SHORT.Source: {Body: []byte(catalogue_json(entry))}},
+			test_addon_spec{DirList: []string{"EveryAddon"}, Source: SOURCE_GITHUB, SourceID: "a/b", Version: "1.0"})
+		star := func() string {
+			_, a := only_addon(t, app)
+			return a.ItemMap()["starred"]
+		}
+		assert.NoError(t, LoadCatalogue(app), label)
+		assert.NoError(t, StarCatalogueAddon(app, ab), label)
+		assert.NoError(t, Reconcile(app), label)
+		assert.Equal(t, "★", star(), label)
+
+		assert.NoError(t, UnstarCatalogueAddon(app, ab), label)
+		assert.Equal(t, "☆", star(), label)
+		assert.NoError(t, StarCatalogueAddon(app, cd), label)
+		assert.Equal(t, "☆", star(), "another addon was starred")
+		_, a := only_addon(t, app)
+		assert.Equal(t, ab.Key(), a.CatalogueAddon.Key(), label)
+	}
+}
+
 func Test_write_user_catalogue__preserves_unreadable(t *testing.T) {
 	path := t.TempDir() + "/user-catalogue.json"
 	os.WriteFile(path, []byte("{broken"), 0o644)
@@ -710,9 +740,62 @@ func Test_catalogue_addons_marked_installed(t *testing.T) {
 	}
 	assert.True(t, installed(everyaddon_ca))
 	assert.False(t, installed(other))
-	assert.Equal(t, "installed", app.GetResult("catalogue-addon:" + everyaddon_ca.Key()).Item.(CatalogueAddon).ItemMap()["installed"])
+	assert.Equal(t, "installed", app.GetResult("catalogue-addon:" + everyaddon_ca.Key()).Item.(CatalogueAddon).ItemMap()["install"])
 
 	r, _ := only_addon(t, app)
 	assert.NoError(t, RemoveAddon(app, r))
 	assert.False(t, installed(everyaddon_ca))
+}
+
+// starring an addon rebuilds the catalogue in state, which keeps what is known of the others.
+func Test_StarCatalogueAddon__keeps_installed(t *testing.T) {
+	app, _, _ := app_with_installed(t, map[string]http_utils.Fixture{
+		CAT_SHORT.Source: {Body: []byte(catalogue_json(catalogue_entry("github", "a/b", "EveryAddon"), catalogue_entry("github", "x/y", "Other")))},
+	}, test_addon_spec{DirList: []string{"EveryAddon"}, Source: SOURCE_GITHUB, SourceID: "a/b", Version: "1.0"})
+	assert.NoError(t, LoadCatalogue(app))
+	assert.NoError(t, Reconcile(app))
+	installed := func() map[string]bool {
+		out := map[string]bool{}
+		for _, r := range app.FilterResultListByNS(NS_CATALOGUE_ADDON) {
+			out[r.Item.(CatalogueAddon).Label] = r.Item.(CatalogueAddon).Installed()
+		}
+		return out
+	}
+	expected := map[string]bool{"EveryAddon": true, "Other": false}
+	assert.Equal(t, expected, installed())
+	cat, _ := loaded_catalogue(app)
+	assert.NoError(t, StarCatalogueAddon(app, cat.AddonSummaryList[1]))
+	assert.Equal(t, expected, installed())
+}
+
+// the install column follows whether there is an addons dir to install into and what is in it.
+func Test_CatalogueAddon__install(t *testing.T) {
+	app, path, _ := app_with_installed(t, map[string]http_utils.Fixture{
+		CAT_SHORT.Source: {Body: []byte(catalogue_json(catalogue_entry("github", "a/b", "EveryAddon"), catalogue_entry("github", "x/y", "Other")))},
+	}, test_addon_spec{DirList: []string{"EveryAddon"}, Source: SOURCE_GITHUB, SourceID: "a/b", Version: "1.0"})
+	service := find_provider_service(t, SERVICE_ID_INSTALL_CAT_ADDON)
+	rows := func() (texts []string, muted []bool, applies int) {
+		result_list := app.FilterResultListByNS(NS_CATALOGUE_ADDON)
+		for _, r := range result_list {
+			texts = append(texts, r.Item.(CatalogueAddon).ItemMap()["install"])
+			muted = append(muted, r.Tags.Contains(core.TAG_MUTED))
+		}
+		return texts, muted, len(service.SelectionOf(app, result_list))
+	}
+	assert.NoError(t, LoadCatalogue(app))
+	assert.NoError(t, Reconcile(app))
+	texts, muted, applies := rows()
+	assert.Equal(t, []string{"installed", "install"}, texts)
+	assert.Equal(t, []bool{true, false}, muted)
+	assert.Equal(t, 1, applies)
+
+	RemoveAddonsDir(app, path)
+	texts, muted, applies = rows()
+	assert.Equal(t, []string{"", ""}, texts)
+	assert.Equal(t, []bool{false, false}, muted)
+	assert.Equal(t, 0, applies)
+
+	assert.NoError(t, AddAddonsDir(app, test_dir(t, "Empty")))
+	texts, _, _ = rows()
+	assert.Equal(t, []string{"install", "install"}, texts)
 }

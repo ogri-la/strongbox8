@@ -186,20 +186,23 @@ func TestConfirmAndRunService__no_confirmation(t *testing.T) {
 }
 
 func Test_status_text(t *testing.T) {
-	assert.Equal(t, "idle", status_text(nil))
+	assert.Equal(t, "idle", status_text(nil, nil))
 	given := []core.JobInfo{
 		{Name: "checking for updates", Done: 4, Total: 10},
 		{Name: "downloading", Done: 2},
 		{Name: "refreshing"},
 	}
-	assert.Equal(t, "checking for updates (4/10) · downloading (2) · refreshing", status_text(given))
+	assert.Equal(t, "checking for updates (4/10) · downloading (2) · refreshing", status_text(given, []core.StatusText{{Text: "3 addons"}}))
+	assert.Equal(t, "3 addons · 2 files", status_text(nil, []core.StatusText{{Text: "3 addons"}, {Text: "2 files"}}))
+	assert.Equal(t, "3 addons", status_text([]core.JobInfo{{Name: "updating", ItemID: "a"}}, []core.StatusText{{Text: "3 addons"}}), "a job about a row does not hide it")
 }
 
 func Test_row_style(t *testing.T) {
-	assert.Equal(t, map[string]string{"background": "", "foreground": ""}, row_style(mapset.NewSet[core.Tag](), "#fff"))
-	assert.Equal(t, map[string]string{"background": "#fff", "foreground": ""}, row_style(mapset.NewSet(core.TAG_HAS_UPDATE), "#fff"))
-	assert.Equal(t, GUI_ROW_MUTED_FOREGROUND, row_style(mapset.NewSet(core.TAG_MUTED), "#fff")["foreground"])
-	assert.Equal(t, GUI_ROW_BUSY_FOREGROUND, row_style(mapset.NewSet(core.TAG_MUTED, core.TAG_BUSY), "#fff")["foreground"])
+	assert.Equal(t, map[string]string{"background": "", "foreground": ""}, row_style(mapset.NewSet[core.Tag](), theme_light))
+	assert.Equal(t, map[string]string{"background": theme_light.colours[colour_row_updated], "foreground": ""}, row_style(mapset.NewSet(core.TAG_HAS_UPDATE), theme_light))
+	assert.Equal(t, GUI_FONT_BOLD, row_style(mapset.NewSet(core.TAG_CURRENT), theme_light)["font"])
+	assert.Equal(t, theme_light.colours[colour_row_muted], row_style(mapset.NewSet(core.TAG_MUTED), theme_light)["foreground"])
+	assert.Equal(t, theme_light.colours[colour_row_busy], row_style(mapset.NewSet(core.TAG_MUTED, core.TAG_BUSY), theme_light)["foreground"])
 }
 
 func Test_about_text(t *testing.T) {

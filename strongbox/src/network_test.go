@@ -83,7 +83,7 @@ func Test_hosts__recorded_chains_followed(t *testing.T) {
 		}
 		app, ft := egress_app(t, routes)
 		output_path := filepath.Join(t.TempDir(), "download")
-		assert.NoError(t, app.DownloadFile(chain.HopList[0], output_path, MAX_ZIP_BYTES), "%s %s", chain.Source, chain.Purpose)
+		assert.NoError(t, app.DownloadFile(chain.HopList[0], output_path, MAX_ZIP_BYTES, nil), "%s %s", chain.Source, chain.Purpose)
 		assert.Equal(t, chain.HopList, ft.Requested())
 	}
 }
@@ -357,7 +357,7 @@ func Test_keep_allowed_downloads(t *testing.T) {
 	given := []SourceUpdate{su("2.0", GAMETRACK_RETAIL), allowed}
 
 	var actual []SourceUpdate
-	log := capture_log(func() { actual = keep_allowed_downloads(SOURCE_WOWI, "1", given) })
+	log := capture_log(func() { actual = keep_allowed_downloads(SOURCE_WOWI, ExpandRequest{SourceID: "1"}, given) })
 
 	expected := []string{"1.0"}
 	actual_versions := []string{}

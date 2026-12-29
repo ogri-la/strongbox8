@@ -154,7 +154,7 @@ func Test_gui_live(t *testing.T) {
 		})
 		gui.WaitForIdle()
 		_, fg := background_and_foreground()
-		assert.Equal(t, GUI_ROW_BUSY_FOREGROUND, fg)
+		assert.Equal(t, theme_light.colours[colour_row_busy], fg)
 
 		app.UpdateResult("busy-item", func(r core.Result) core.Result {
 			r.Tags.Remove(core.TAG_BUSY)
@@ -164,7 +164,7 @@ func Test_gui_live(t *testing.T) {
 		gui.WaitForIdle()
 		bg, fg := background_and_foreground()
 		assert.Equal(t, "", fg)
-		assert.Equal(t, GUI_ROW_MARKED_COLOUR, bg)
+		assert.Equal(t, theme_light.colours[colour_row_updated], bg)
 
 		app.UpdateResult("busy-item", func(r core.Result) core.Result {
 			r.Tags.Remove(core.TAG_HAS_UPDATE)
@@ -289,6 +289,37 @@ func Test_gui_live(t *testing.T) {
 
 	t.Run("text from results is shown and never evaluated", func(t *testing.T) {
 		text_safety_subtests(t, app, gui)
+	})
+
+	t.Run("properties", func(t *testing.T) {
+		check_properties(t, gui)
+	})
+	t.Run("the log", func(t *testing.T) {
+		check_log(t, gui)
+	})
+	t.Run("cells", func(t *testing.T) {
+		check_cells(t, gui)
+	})
+	t.Run("filters", func(t *testing.T) {
+		check_filters(t, gui)
+	})
+	t.Run("what providers add to tabs", func(t *testing.T) {
+		check_tab_parts(t, gui)
+	})
+	t.Run("the layout of a table", func(t *testing.T) {
+		check_layout(t, gui)
+	})
+	t.Run("the status bar", func(t *testing.T) {
+		check_status_bar(t, gui)
+	})
+	t.Run("themes", func(t *testing.T) {
+		check_themes(t, gui)
+	})
+	t.Run("menus", func(t *testing.T) {
+		check_menus(t, gui)
+	})
+	t.Run("columns sort by value", func(t *testing.T) {
+		sorting_subtests(t, app, gui)
 	})
 }
 

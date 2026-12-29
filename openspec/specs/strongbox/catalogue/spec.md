@@ -36,7 +36,7 @@ The user SHALL be able to select any catalogue location. Selecting one SHALL sav
 
 ### Requirement: Catalogue freshness
 
-The selected catalogue SHALL be stored locally as `<name>-catalogue.json` in the data directory. It SHALL be downloaded when no local copy exists, or when the local copy is older than one hour at refresh time. A failed download SHALL leave any existing local copy unchanged and SHALL NOT leave a partial or empty file behind. A failure SHALL be logged at WARN level with the host's response, and the existing local copy SHALL still be used.
+The selected catalogue SHALL be stored locally as `<name>-catalogue.json` in the data directory. It SHALL be downloaded when no local copy exists, or when the local copy is older than one hour at refresh time, unless its host says it has not changed. A failed download SHALL leave any existing local copy unchanged and SHALL NOT leave a partial or empty file behind. A failure SHALL be logged at WARN level with the host's response, and the existing local copy SHALL still be used.
 
 #### Scenario: Fresh copy reused
 
@@ -46,7 +46,7 @@ The selected catalogue SHALL be stored locally as `<name>-catalogue.json` in the
 #### Scenario: Stale copy refreshed
 
 - **WHEN** the local catalogue is two hours old and the user refreshes
-- **THEN** the catalogue is downloaded again
+- **THEN** its host is asked for it, and it is downloaded again when it has changed
 
 #### Scenario: Server error keeps the old copy
 
@@ -162,3 +162,12 @@ The loaded catalogue SHALL contain every entry of the selected catalogue and eve
 
 - **WHEN** the user catalogue's entry for github `a/b` has a description and the selected catalogue's entry for github `a/b` has none
 - **THEN** the loaded entry for github `a/b` has no description
+
+### Requirement: Clearing catalogues
+
+The user SHALL be able to delete every downloaded catalogue from the data directory. The user catalogue SHALL NOT be deleted. The catalogue already loaded SHALL stay loaded until the next refresh, which downloads it again.
+
+#### Scenario: Cleared
+
+- **WHEN** the short and full catalogues have been downloaded and the user clears catalogues
+- **THEN** neither file exists, the user catalogue is unchanged, and the search tab still lists addons

@@ -984,14 +984,14 @@ func Test_process_github_release_list__exclusion_logged_at_debug(t *testing.T) {
 	assert.NotContains(t, actual, "level=ERROR")
 }
 
-// a failed release.json download is logged at WARN; a malformed release.json, which is the
+// a failed release.json download is logged at INFO; a malformed release.json, which is the
 // addon author's data, at DEBUG.
 func Test_classify_using_release_json__log_levels(t *testing.T) {
 	sul := []SourceUpdate{{AssetName: "Addon-1.2.3-classic.zip", GameTrackIDSet: mapset.NewSet(GAMETRACK_CLASSIC)}}
 
 	app, _ := dummy_app_with_responses(nil)
 	actual := capture_log(func() { classify_using_release_json(app, SOURCE_GITHUB, dummy_release_json_url, sul) })
-	assert.Contains(t, actual, "level=WARN")
+	assert.Contains(t, actual, "level=INFO")
 
 	app, _ = dummy_app_with_responses(map[string][]byte{dummy_release_json_url: []byte(`{"releases": [`)})
 	actual = capture_log(func() { classify_using_release_json(app, SOURCE_GITHUB, dummy_release_json_url, sul) })

@@ -12,7 +12,7 @@ import (
 
 func Test_load_installed_addon__empty_dir(t *testing.T) {
 	empty_addon_dir := t.TempDir()
-	_, err := load_installed_addon(empty_addon_dir)
+	_, _, err := load_installed_addon(empty_addon_dir)
 	assert.NotNil(t, err)
 }
 
@@ -146,6 +146,7 @@ func TestMakeAddonFromCatalogueAddon(t *testing.T) {
 		Updated:     ca.UpdatedDate,
 
 		SourceMapList: []SourceMap{{Source: ca.Source, SourceID: ca.SourceID}},
+		SourceURLList: []string{ca.URL},
 	}
 
 	actual := MakeAddonFromCatalogueAddon(ad, ca, sul)

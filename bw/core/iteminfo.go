@@ -1,8 +1,12 @@
 package core
 
 import (
+	"fmt"
 	"log/slog"
 	"reflect"
+	"strconv"
+	"strings"
+	"time"
 )
 
 // when the children of an item should be loaded
@@ -31,6 +35,43 @@ type ItemInfo interface {
 	// causing stale values to persist.
 	// if the underlying model was more frp-like this might work better.
 	//ItemValueLookup(col string, ui UI) string
+}
+
+// an item with fields whose text does not order the way their values do, such as
+// "3 weeks ago" or "11816".
+// a map beside `ItemMap` rather than a richer cell, because most items do not need it.
+type SortableItem interface {
+	// returns a map of fields to the text to sort them by. a field that is missing or
+	// empty is sorted by its value in `ItemMap`.
+	ItemSortMap() map[string]string
+}
+
+// returns `n` as text that sorts in numeric order. a negative `n` sorts as zero.
+func SortableInt(n int64) string {
+	return fmt.Sprintf("%019d", max(n, 0)) // 23 => "0000000000000000023"
+}
+
+// returns `n` with a comma between thousands.
+func FormatCount(n int64) string {
+	text := strconv.FormatInt(n, 10)
+	digits := strings.TrimPrefix(text, "-")
+	var out strings.Builder
+	out.WriteString(text[:len(text)-len(digits)])
+	for i, digit := range digits {
+		if i > 0 && (len(digits)-i)%3 == 0 {
+			out.WriteString(",")
+		}
+		out.WriteString(string(digit))
+	}
+	return out.String() // 10602207 => "10,602,207"
+}
+
+// returns `t` as text that sorts in time order, or "" for the zero time.
+func SortableTime(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return t.UTC().Format("2006-01-02T15:04:05.000000000")
 }
 
 // returns true if a given `thing` implements `ItemInfo`.
