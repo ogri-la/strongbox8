@@ -96,6 +96,50 @@ architectures that may help. It can be built with:
 * To run the binaries you will need Tcl/Tk installed, just like you needed Java to run the .jar files
 * The `.AppImage` will continue to be the most convenient standalone binary for linux-amd64
 
+### Not supported
+
+Strongbox 7 had these and Strongbox 8 does not:
+
+* A command line interface, including `--headless`, `--ui`, `--action` and `--addons-dir`
+    - Strongbox is now a provider within a larger application. Its options don't belong to that application.
+* A built-in copy of the catalogue
+    - when a download fails the last copy downloaded is used. A built-in copy only helps somebody who has never been online, and it goes out of date.
+* "Re-install all"
+    - it was probably rarely used, and it was unsafe and buggy. Ask if you miss it.
+* Deleting `WowMatrix.dat`, `.wowman.json` and `.strongbox.json` files
+    - these were utilities for tools that are long gone. Deleting `.strongbox.json` files loses each addon's source, pin and ignore flag. "Fix metadata" deletes a damaged one.
+* Pinning an addon that Strongbox didn't install
+    - Strongbox 7 offered it, but it never worked.
+* Guessing the WoW version of an addon that doesn't have a valid one
+    - Strongbox 8 is stricter. The version is blank instead.
+* Pages of search results, and a random sample of them
+    - it is now fast enough to list the whole catalogue.
+* The `dark-green` and `dark-orange` themes
+    - there is a light theme and a dark theme. Both of these become the dark theme.
+* The keyboard shortcuts Ctrl+N, B, U, I, H, L and W
+    - a menu, tab or button does the same. F5, Ctrl+Q, Ctrl+F and Esc remain, and Alt opens the menus.
+* The `fatal` log level
+    - `error` is the highest. Anything worse is a crash, which is always printed to the terminal.
+* `.jar`, AUR and Flatpak packages
+
+Not supported _yet_:
+
+* Importing and exporting lists of addons, and exporting the user catalogue
+    - it's a good idea, but it was buggy in Strongbox 7 and is a large piece of work.
+
+### Works differently
+
+* The addon detail tab is replaced by "Properties", a side panel that shows the raw data of anything you select, not just addons.
+* The log has its own tab instead of a split pane. "Show log" on an addon shows only the messages about it.
+* Addon directories are rows on the installed tab instead of a dropdown. The selected one is in bold, and is where addons are installed.
+* A new addon directory is strict about its game track, and you can relax it. The same rule now applies to addons from search, a URL or a `.zip` file:
+    - a strict addon directory refuses an addon for another game track
+    - a relaxed one installs the nearest game track, with a warning
+* Updates are downloaded in parallel but installed one at a time, in order of name, so the result is the same every time.
+* Damaged `.strongbox.json` files are reported instead of deleted, because deleting one silently removes a pin or ignore flag.
+* A missing addon directory stays in your settings.
+* Double-clicking an addon expands it. It used to open the addon's details.
+
 ## Pros/Cons
 
 Benefits of Strongbox 8:

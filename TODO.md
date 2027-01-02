@@ -463,3 +463,82 @@ effort: low
 tags: strongbox, gui, ux
 summary: The status column marks these addons with tiny circles that are not clear. A symbol must be obvious at a glance, never obscure
 ---
+
+---
+title: Show the status column without scrolling
+added: 2026-12-29
+effort: low
+tags: strongbox, gui, ux
+summary: It is off the right edge with the default columns and window size, so warnings and progress are missed
+---
+
+---
+title: Sort versions as versions
+added: 2026-12-29
+tags: strongbox, gui
+summary: The version columns sort as text, so 11.2.8 comes before 2.0
+---
+
+---
+title: Grey out what cannot be done in Properties
+added: 2026-12-29
+effort: low
+tags: bw, gui, ux
+summary: Buttons for actions that do not apply are left out, but should be disabled like menu items are
+---
+
+---
+title: Open the statistics with their groups expanded
+added: 2026-12-29
+effort: low
+tags: bw, gui, ux
+summary: Every group starts closed, so nothing useful is visible at first
+---
+
+---
+title: Remove the light line above table headings in the dark theme
+added: 2026-12-29
+tags: bw, gui, themes
+summary: A line one pixel high stays light
+---
+
+---
+title: Check the GUI on Windows
+added: 2026-12-29
+tags: strongbox, gui, windows
+summary: The status symbols have not been seen there, and the menu bar may stay light in the dark theme
+---
+
+---
+title: Use Tk 8.6.14 or later in the AppImage
+added: 2026-12-29
+effort: medium
+tags: build, release, gui
+summary: Tables may flicker in it, because Tk 8.6.11 to 8.6.13 cannot paint off screen
+---
+
+---
+title: Test what is on the screen
+added: 2026-12-29
+effort: medium
+tags: bw, gui, testing
+summary: No test looks at pixels, so tables that stopped changing in the AppImage went unnoticed
+---
+
+---
+title: Install xdotool in CI
+added: 2026-12-29
+effort: low
+tags: ci, testing
+summary: The tests that use the pointer and keyboard are skipped there
+---
+
+---
+title: Import and export lists of addons
+added: 2026-12-29
+effort: high
+tags: strongbox
+summary: Strongbox 7 could import and export lists of addons and export the user catalogue
+
+A good idea that was buggy in strongbox 7. Left as separate work when the other missing features were added.
+---
